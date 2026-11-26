@@ -32,6 +32,10 @@ param postgresAdminLogin string = 'cvadmin'
 @description('PostgreSQL administrator password (from Key Vault secret postgres-admin-password, via the parameters file).')
 param postgresAdminPassword string
 
+@description('PostgreSQL compute size. Burstable B1ms was refused for capacity in australiaeast from 2026-11-18 (support case 2611180030003992), so dev uses B2ats_v2 at the same price.')
+param postgresSkuName string = 'Standard_B1ms'
+param postgresSkuTier string = 'Burstable'
+
 @description('API replicas: min stays 1 so the in-process scheduler keeps running.')
 param minReplicas int = 1
 param maxReplicas int = 2
@@ -66,6 +70,8 @@ module data 'modules/data.bicep' = {
     privateDnsZoneId: network.outputs.postgresDnsZoneId
     adminLogin: postgresAdminLogin
     adminPassword: postgresAdminPassword
+    skuName: postgresSkuName
+    skuTier: postgresSkuTier
   }
 }
 

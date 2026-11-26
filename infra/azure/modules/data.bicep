@@ -8,7 +8,7 @@ param adminLogin string
 @secure()
 param adminPassword string
 
-@description('Burstable B1ms (~35 usable connections) for dev; GeneralPurpose for production.')
+@description('Burstable (B1ms or B2ats_v2, ~35 usable connections) for dev; GeneralPurpose for production.')
 param skuName string = 'Standard_B1ms'
 param skuTier string = 'Burstable'
 
