@@ -74,9 +74,10 @@ echo "   $ex succeeded"
 
 echo "== 3. health"
 url="https://$(az containerapp show -g "$APP_RG" -n "$APP" --query properties.configuration.ingress.fqdn -o tsv | tr -d '\r')"
-for _ in $(seq 1 30); do
+# A new Container Apps environment can take more than 5 minutes to route traffic.
+for _ in $(seq 1 60); do
   if curl -fsS -o /dev/null "$url/healthz" 2>/dev/null; then echo "   healthy"; echo "$url"; exit 0; fi
   sleep 10
 done
-echo "API did not answer $url/healthz within 5 minutes" >&2
+echo "API did not answer $url/healthz within 10 minutes" >&2
 exit 1
