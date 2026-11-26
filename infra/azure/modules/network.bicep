@@ -1,6 +1,7 @@
 // Virtual network: Container Apps, PostgreSQL (VNet-injected, no public
 // endpoint) and private endpoints each get their own subnet. snet-pgvm holds
-// the PostgreSQL VM (data-vm.bicep) when postgresHosting = 'vm'.
+// the PostgreSQL VM (data-vm.bicep) when postgresHosting = 'vm'; snet-testlab
+// the Azure test lab (gateway + scan target VMs).
 param env string
 param location string
 
@@ -18,6 +19,37 @@ resource pgVmNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
           priority: 100, direction: 'Inbound', access: 'Allow', protocol: 'Tcp'
           sourceAddressPrefix: acaPrefix, sourcePortRange: '*'
           destinationAddressPrefix: '*', destinationPortRange: '5432'
+        }
+      }
+      {
+        name: 'deny-other-vnet-inbound'
+        properties: {
+          priority: 4000, direction: 'Inbound', access: 'Deny', protocol: '*'
+          sourceAddressPrefix: 'VirtualNetwork', sourcePortRange: '*'
+          destinationAddressPrefix: '*', destinationPortRange: '*'
+        }
+      }
+    ]
+  }
+}
+
+// Test lab (certificate-discovery-engine deploy/test-lab/azure/lab): a gateway
+// VM and its scan targets. Only the gateway (.4) reaches the targets; nothing
+// else in the VNet reaches the lab. No public IPs; outbound to the internet
+// (SaaS ingress, ACR, packages) as for the other subnets.
+var testLabPrefix = '10.40.5.0/24'
+var testLabGatewayIp = '10.40.5.4'
+resource testLabNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
+  name: 'nsg-snet-testlab-${env}'
+  location: location
+  properties: {
+    securityRules: [
+      {
+        name: 'allow-lab-gateway-to-targets'
+        properties: {
+          priority: 100, direction: 'Inbound', access: 'Allow', protocol: '*'
+          sourceAddressPrefix: '${testLabGatewayIp}/32', sourcePortRange: '*'
+          destinationAddressPrefix: testLabPrefix, destinationPortRange: '*'
         }
       }
       {
@@ -69,6 +101,15 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
           serviceEndpoints: [{ service: 'Microsoft.Storage' }]
         }
       }
+      {
+        name: 'snet-testlab'
+        properties: {
+          addressPrefix: testLabPrefix
+          networkSecurityGroup: { id: testLabNsg.id }
+          // The lab VMs fetch scripts and the gateway wheel from the lab storage account.
+          serviceEndpoints: [{ service: 'Microsoft.Storage' }]
+        }
+      }
     ]
   }
 }
@@ -101,6 +142,7 @@ output containerAppsSubnetId string = vnet.properties.subnets[0].id
 output postgresSubnetId string = vnet.properties.subnets[1].id
 output privateEndpointSubnetId string = vnet.properties.subnets[2].id
 output pgVmSubnetId string = vnet.properties.subnets[3].id
+output testLabSubnetId string = vnet.properties.subnets[4].id
 output containerAppsPrefix string = acaPrefix
 // Module outputs are available only once every resource here (including the
 // zone links the server and endpoint rely on) is deployed.
