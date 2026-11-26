@@ -65,7 +65,8 @@ status=
 for _ in $(seq 1 60); do
   status=$(az containerapp job execution show -g "$APP_RG" -n "$MIGRATE" --job-execution-name "$ex" \
     --query properties.status -o tsv | tr -d '\r')
-  [[ $status == Running || $status == Processing || -z $status ]] || break
+  # A just-started execution reports "Unknown" for a few seconds.
+  [[ $status == Running || $status == Processing || $status == Unknown || -z $status ]] || break
   sleep 10
 done
 [[ $status == Succeeded ]] || { echo "migration $ex: $status" >&2; exit 1; }
