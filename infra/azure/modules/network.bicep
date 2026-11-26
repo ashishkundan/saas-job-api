@@ -1,7 +1,36 @@
 // Virtual network: Container Apps, PostgreSQL (VNet-injected, no public
-// endpoint) and private endpoints each get their own subnet.
+// endpoint) and private endpoints each get their own subnet. snet-pgvm holds
+// the PostgreSQL VM (data-vm.bicep) when postgresHosting = 'vm'.
 param env string
 param location string
+
+var acaPrefix = '10.40.0.0/23'
+
+// Only the Container Apps subnet may reach the PostgreSQL VM, and only on 5432.
+resource pgVmNsg 'Microsoft.Network/networkSecurityGroups@2024-05-01' = {
+  name: 'nsg-snet-pgvm-${env}'
+  location: location
+  properties: {
+    securityRules: [
+      {
+        name: 'allow-postgres-from-container-apps'
+        properties: {
+          priority: 100, direction: 'Inbound', access: 'Allow', protocol: 'Tcp'
+          sourceAddressPrefix: acaPrefix, sourcePortRange: '*'
+          destinationAddressPrefix: '*', destinationPortRange: '5432'
+        }
+      }
+      {
+        name: 'deny-other-vnet-inbound'
+        properties: {
+          priority: 4000, direction: 'Inbound', access: 'Deny', protocol: '*'
+          sourceAddressPrefix: 'VirtualNetwork', sourcePortRange: '*'
+          destinationAddressPrefix: '*', destinationPortRange: '*'
+        }
+      }
+    ]
+  }
+}
 
 resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
   name: 'vnet-cv360-${env}'
@@ -13,7 +42,7 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
         // Container Apps environment (workload profiles: /27 minimum).
         name: 'snet-aca'
         properties: {
-          addressPrefix: '10.40.0.0/23'
+          addressPrefix: acaPrefix
           delegations: [{ name: 'aca', properties: { serviceName: 'Microsoft.App/environments' } }]
         }
       }
@@ -29,6 +58,15 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
         properties: {
           addressPrefix: '10.40.3.0/24'
           privateEndpointNetworkPolicies: 'Enabled'
+        }
+      }
+      {
+        name: 'snet-pgvm'
+        properties: {
+          addressPrefix: '10.40.4.0/24'
+          networkSecurityGroup: { id: pgVmNsg.id }
+          // The VM writes its nightly backups to a storage account that only this subnet can reach.
+          serviceEndpoints: [{ service: 'Microsoft.Storage' }]
         }
       }
     ]
@@ -62,6 +100,8 @@ resource keyVaultZoneLink 'Microsoft.Network/privateDnsZones/virtualNetworkLinks
 output containerAppsSubnetId string = vnet.properties.subnets[0].id
 output postgresSubnetId string = vnet.properties.subnets[1].id
 output privateEndpointSubnetId string = vnet.properties.subnets[2].id
+output pgVmSubnetId string = vnet.properties.subnets[3].id
+output containerAppsPrefix string = acaPrefix
 // Module outputs are available only once every resource here (including the
 // zone links the server and endpoint rely on) is deployed.
 output postgresDnsZoneId string = postgresZone.id

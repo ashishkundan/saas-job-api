@@ -24,6 +24,7 @@ APP_RG=rg-cv360-app-dev
 APP=ca-cv360-api-dev
 DB_RG=rg-cv360-data-dev
 DB=psql-cv360-dev
+DB_VM=vm-cv360-pg-dev
 GH_REPO=${GH_REPO:-ashishkundan/certificate-discovery-engine}
 
 az account set --subscription "$SUB"
@@ -39,7 +40,27 @@ gh_saas_url() {
   fi
 }
 
-db_state() { az postgres flexible-server show -g "$DB_RG" -n "$DB" --query state -o tsv; }
+# The dev database is either the Flexible Server or a VM (postgresHosting in
+# dev.bicepparam); whichever exists is paused and resumed. "Ready" = running.
+db_vm() { az vm show -g "$DB_RG" -n "$DB_VM" --query id -o tsv >/dev/null 2>&1; }
+db_state() {
+  local s
+  if db_vm; then
+    s=$(az vm get-instance-view -g "$DB_RG" -n "$DB_VM" \
+      --query "instanceView.statuses[?starts_with(code,'PowerState/')].code | [0]" -o tsv | tr -d '\r')
+    if [[ $s == PowerState/running ]]; then echo Ready; else echo "${s#PowerState/}"; fi
+  else
+    az postgres flexible-server show -g "$DB_RG" -n "$DB" --query state -o tsv | tr -d '\r'
+  fi
+}
+db_stop() {
+  if db_vm; then az vm deallocate -g "$DB_RG" -n "$DB_VM" -o none
+  else az postgres flexible-server stop -g "$DB_RG" -n "$DB" -o none; fi
+}
+db_start() {
+  if db_vm; then az vm start -g "$DB_RG" -n "$DB_VM" -o none
+  else az postgres flexible-server start -g "$DB_RG" -n "$DB" -o none; fi
+}
 min_replicas() { az containerapp show -g "$APP_RG" -n "$APP" --query properties.template.scale.minReplicas -o tsv; }
 api_url() { az containerapp show -g "$APP_RG" -n "$APP" --query properties.configuration.ingress.fqdn -o tsv; }
 
@@ -56,7 +77,7 @@ month_cost() {
 }
 
 status() {
-  echo "PostgreSQL $DB:      $(db_state)"
+  echo "PostgreSQL:              $(db_state)"
   echo "API $APP min replicas: $(min_replicas)"
   echo "Month-to-date cost:       $(month_cost || echo unavailable)"
 }
@@ -71,7 +92,7 @@ case "${1:-}" in
     echo "API scaled to 0 (idle replicas stop within ~5 minutes)"
     if [ "$(db_state)" = "Ready" ]; then
       echo "stopping PostgreSQL (takes a few minutes) ..."
-      az postgres flexible-server stop -g "$DB_RG" -n "$DB" -o none
+      db_stop
     fi
     gh_saas_url remove
     status
@@ -79,7 +100,7 @@ case "${1:-}" in
   resume)
     if [ "$(db_state)" != "Ready" ]; then
       echo "starting PostgreSQL (takes a few minutes) ..."
-      az postgres flexible-server start -g "$DB_RG" -n "$DB" -o none
+      db_start
     fi
     az containerapp update -g "$APP_RG" -n "$APP" --min-replicas 1 -o none
     base="https://$(api_url | tr -d '\r')"

@@ -15,11 +15,37 @@ gateways, admins       │
 
 | Resource group | What | Module |
 |---|---|---|
-| rg-cv360-network-dev | VNet, 3 subnets, private DNS zones (postgres, vaultcore) | `modules/network.bicep` |
+| rg-cv360-network-dev | VNet, 4 subnets (snet-pgvm with its NSG), private DNS zones (postgres, vaultcore) | `modules/network.bicep` |
 | rg-cv360-monitor-dev | Log Analytics `log-cv360-dev` (30 days, 1 GB/day cap) | `modules/monitor.bicep` |
-| rg-cv360-data-dev | PostgreSQL Flexible Server `psql-cv360-dev`, database `saas` | `modules/data.bicep` |
+| rg-cv360-data-dev | Dev now: VM `vm-cv360-pg-dev` (PostgreSQL 16, database `saas`) and backup storage `stcv360pgbackupdev`. Otherwise: PostgreSQL Flexible Server `psql-cv360-dev`. See below. | `modules/data-vm.bicep` / `modules/data.bicep` |
 | rg-cv360-security-dev | identity `id-cv360-api-dev`, `database-url` secret, vault private endpoint | `modules/security.bicep` |
 | rg-cv360-app-dev | Container Apps environment, API app, migration job, AcrPull for the identity | `modules/app.bicep` |
+
+## Dev database on a VM (since 2026-11-26)
+
+Azure has had no Burstable PostgreSQL Flexible Server capacity in australiaeast
+since 2026-11-18 (B1ms: SkuNotAvailable; B2ats_v2 on 2026-11-26:
+CapacityNotAvailable; support case 2611180030003992). Until it returns,
+`dev.bicepparam` sets `postgresHosting = 'vm'`:
+
+- `vm-cv360-pg-dev` (Standard_B2ats_v2, Ubuntu 24.04, 32 GiB Standard SSD),
+  static IP 10.40.4.4 in `snet-pgvm`, no public IP. The NSG lets only the
+  Container Apps subnet reach 5432; PostgreSQL accepts only TLS
+  (`sslmode=require`, self-signed certificate) with scram-sha-256.
+- Set up by the run command `cv360-pg-setup` (`modules/pg-vm-setup.sh`) on every
+  deployment: PostgreSQL, role `cvadmin` (CREATEROLE, not superuser), database `saas`.
+- Security updates: unattended-upgrades, automatic reboot at 18:00 UTC when needed.
+- Backups: `pg_dump` nightly at 17:00 UTC, 7 days on the VM
+  (`/var/backups/cv360`) and 14 days in `stcv360pgbackupdev/pg-backups`
+  (written with the VM's managed identity; reachable only from `snet-pgvm`).
+  Run one now: `az vm run-command invoke -g rg-cv360-data-dev -n vm-cv360-pg-dev --command-id RunShellScript --scripts /usr/local/sbin/cv360-pg-backup`
+- Admin without SSH: `az vm run-command invoke ... --scripts "<command>"`.
+- About AUD 17/month (VM ~12, disk ~5); `power.sh pause` and `teardown.sh`
+  deallocate it (disk only, ~AUD 5/month).
+
+Back to the managed server: `postgresHosting = 'flexible'` with a size that has
+capacity, rebuild, then move the data (`pg_dump` from the VM, `pg_restore` into
+the server) and delete the VM, its disk and NIC.
 
 ## Secrets
 

@@ -15,7 +15,7 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SUB=5b69e8d9-2842-44ff-99eb-55eb9836576d
 LOCATION=australiaeast
 APP_RG=rg-cv360-app-dev; APP=ca-cv360-api-dev; MIGRATE=caj-cv360-migrate-dev
-DB_RG=rg-cv360-data-dev; DB=psql-cv360-dev
+DB_RG=rg-cv360-data-dev; DB=psql-cv360-dev; DB_VM=vm-cv360-pg-dev
 ACR=acrcv360dev
 export MSYS_NO_PATHCONV=1
 native() { if command -v cygpath >/dev/null; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
@@ -35,7 +35,26 @@ if [[ $db_state == Stopped ]]; then
   echo "== 0. start the stopped database (~5 min)"
   az postgres flexible-server start -g "$DB_RG" -n "$DB" -o none
 fi
-echo "== 1. deploy main.bicep with ${API_IMAGE##*@} (~15-20 min after a teardown)"
+# PostgreSQL on a VM (postgresHosting = 'vm' in dev.bicepparam): teardown.sh
+# deallocates it, and its setup run command needs it running.
+vm_power=$(az vm get-instance-view -g "$DB_RG" -n "$DB_VM" \
+  --query "instanceView.statuses[?starts_with(code,'PowerState/')].code | [0]" -o tsv 2>/dev/null | tr -d '\r' || true)
+if [[ -n $vm_power && $vm_power != PowerState/running ]]; then
+  echo "== 0. start the database VM ($vm_power, ~2 min)"
+  az vm start -g "$DB_RG" -n "$DB_VM" -o none
+fi
+# Azure requires an SSH key on a Linux VM; SSH itself is not reachable.
+if [[ -z ${PG_VM_SSH_PUBLIC_KEY:-} && -f $HOME/.ssh/id_ed25519.pub ]]; then
+  PG_VM_SSH_PUBLIC_KEY=$(tr -d '\r\n' <"$HOME/.ssh/id_ed25519.pub")
+fi
+export PG_VM_SSH_PUBLIC_KEY=${PG_VM_SSH_PUBLIC_KEY:-}
+for ns in Microsoft.Compute Microsoft.Storage; do
+  if [[ $(az provider show -n "$ns" --query registrationState -o tsv | tr -d '\r') != Registered ]]; then
+    echo "== registering $ns (one-off)"
+    az provider register -n "$ns" --wait -o none
+  fi
+done
+echo "== 1. deploy main.bicep with ${API_IMAGE##*@} (~15-20 min after a teardown; ~25 the first time with the database VM)"
 az deployment sub create -n "cv360-dev-$(date +%Y%m%d%H%M)" -l "$LOCATION" \
   -f "$(native "$HERE/main.bicep")" -p "$(native "$HERE/dev.bicepparam")" \
   --query properties.provisioningState -o tsv --only-show-errors

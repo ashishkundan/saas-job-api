@@ -36,6 +36,13 @@ param postgresAdminPassword string
 param postgresSkuName string = 'Standard_B1ms'
 param postgresSkuTier string = 'Burstable'
 
+@description('flexible: Azure Database for PostgreSQL Flexible Server (modules/data.bicep). vm: PostgreSQL on a small Linux VM (modules/data-vm.bicep), used in dev while Burstable capacity is unavailable.')
+@allowed(['flexible', 'vm'])
+param postgresHosting string = 'flexible'
+param postgresVmSize string = 'Standard_B2ats_v2'
+@description('SSH public key for the PostgreSQL VM (required by Azure; SSH is not reachable). Only used when postgresHosting = vm.')
+param postgresVmSshPublicKey string = ''
+
 @description('API replicas: min stays 1 so the in-process scheduler keeps running.')
 param minReplicas int = 1
 param maxReplicas int = 2
@@ -60,7 +67,7 @@ module monitor 'modules/monitor.bicep' = {
   params: { env: env, location: location }
 }
 
-module data 'modules/data.bicep' = {
+module data 'modules/data.bicep' = if (postgresHosting == 'flexible') {
   name: 'cv360-data'
   scope: resourceGroup(names.data)
   params: {
@@ -75,6 +82,24 @@ module data 'modules/data.bicep' = {
   }
 }
 
+module dataVm 'modules/data-vm.bicep' = if (postgresHosting == 'vm') {
+  name: 'cv360-data-vm'
+  scope: resourceGroup(names.data)
+  params: {
+    env: env
+    location: location
+    subnetId: network.outputs.pgVmSubnetId
+    privateIp: '10.40.4.4'
+    allowedCidr: network.outputs.containerAppsPrefix
+    adminLogin: postgresAdminLogin
+    adminPassword: postgresAdminPassword
+    sshPublicKey: postgresVmSshPublicKey
+    vmSize: postgresVmSize
+  }
+}
+
+var postgresHost = postgresHosting == 'vm' ? dataVm!.outputs.host : data!.outputs.fqdn
+
 module security 'modules/security.bicep' = {
   name: 'cv360-security'
   scope: resourceGroup(names.security)
@@ -84,7 +109,7 @@ module security 'modules/security.bicep' = {
     keyVaultName: appKeyVaultName
     privateEndpointSubnetId: network.outputs.privateEndpointSubnetId
     keyVaultDnsZoneId: network.outputs.keyVaultDnsZoneId
-    databaseUrl: 'postgresql://${postgresAdminLogin}:${uriComponent(postgresAdminPassword)}@${data.outputs.fqdn}:5432/${data.outputs.databaseName}?sslmode=require'
+    databaseUrl: 'postgresql://${postgresAdminLogin}:${uriComponent(postgresAdminPassword)}@${postgresHost}:5432/saas?sslmode=require'
   }
 }
 
@@ -110,4 +135,4 @@ module app 'modules/app.bicep' = {
 output apiUrl string = app.outputs.apiUrl
 output migrationJobName string = app.outputs.migrationJobName
 output sqlJobName string = app.outputs.sqlJobName
-output postgresFqdn string = data.outputs.fqdn
+output postgresHost string = postgresHost

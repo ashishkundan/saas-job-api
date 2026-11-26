@@ -7,6 +7,8 @@
 # Deleted (billed by the hour, ~AUD 2.20/day together):
 #   API container app, migrate + sql jobs, Container Apps environment (with
 #   its load balancer and public IP), Key Vault private endpoint.
+# Dev database on a VM (postgresHosting = 'vm'): the VM is deallocated, not
+#   deleted; its disk and data are kept (~AUD 0.17/day), and it stays off.
 # Stopped, not deleted: the PostgreSQL server (storage only, ~AUD 0.10/day).
 #   All data is kept. It is not deleted because Azure may refuse to create a
 #   new one: on 2026-11-18 australiaeast answered SkuNotAvailable for B1ms and
@@ -26,7 +28,7 @@ set -euo pipefail
 SUB=5b69e8d9-2842-44ff-99eb-55eb9836576d
 APP_RG=rg-cv360-app-dev; APP=ca-cv360-api-dev; ENV=cae-cv360-dev
 JOBS=(caj-cv360-migrate-dev caj-cv360-sql-dev)
-DB_RG=rg-cv360-data-dev; DB=psql-cv360-dev
+DB_RG=rg-cv360-data-dev; DB=psql-cv360-dev; DB_VM=vm-cv360-pg-dev
 SEC_RG=rg-cv360-security-dev; PE=pe-kv-cv360-dev
 ACR=acrcv360dev
 GH_REPO=${GH_REPO:-ashishkundan/certificate-discovery-engine}
@@ -83,6 +85,9 @@ if exists "$(id "$DB_RG" Microsoft.DBforPostgreSQL/flexibleServers/$DB)"; then
   else
     echo "   $DB is $state; left as it is"
   fi
+fi
+if exists "$(id "$DB_RG" Microsoft.Compute/virtualMachines/$DB_VM)"; then
+  az vm deallocate -g "$DB_RG" -n "$DB_VM" -o none && echo "   $DB_VM deallocated (disk and data kept)"
 fi
 
 echo "== 6. Key Vault private endpoint"
