@@ -50,6 +50,20 @@ class SubmitResultResponse(BaseModel):
     record_count: int = Field(alias="recordCount")
 
 
+class ReportFailedRequest(BaseModel):
+    """POST /gateway/v1/jobs/{jobId}/failed: the gateway gave up on the job.
+
+    Identifiers only (a dispatch code and an error class name), never error
+    text: a plugin's or target's messages may carry host details or secrets."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    job_id: str | None = Field(default=None, alias="jobId")
+    attempt_token: str = Field(alias="attemptToken", max_length=200)
+    error_code: str = Field(alias="errorCode", pattern=r"^[A-Za-z0-9_.:-]{1,64}$")
+    reason: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,100}$")
+
+
 class ReportInterruptedRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 

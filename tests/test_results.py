@@ -1,4 +1,4 @@
-"""POST /gateway/v1/jobs/{jobId}/results + /interrupted (Phase 2.6)."""
+"""POST /gateway/v1/jobs/{jobId}/results + /failed + /interrupted (Phase 2.6)."""
 
 from __future__ import annotations
 
@@ -274,3 +274,159 @@ async def test_a_completed_job_is_never_reissued_as_orphaned(client, admin_heade
 
     assert reissued == 0
     assert await _job_state(client, admin_headers, job_id) == "COMPLETED"
+
+
+# --- POST /gateway/v1/jobs/{jobId}/failed ---------------------------------
+
+FAILED_BODY = {"attemptToken": "attempt-1", "errorCode": "DISPATCH_CONTRACT_ERROR", "reason": "PluginReportedFailureError"}
+
+
+async def _job_row(client, admin_headers, job_id) -> dict:
+    listing = await client.get("/admin/jobs", headers=admin_headers)
+    return next(j for j in listing.json() if j["jobId"] == job_id)
+
+
+async def test_report_failed_moves_the_job_to_failed_with_its_codes(client, admin_headers, gateway_headers, app) -> None:
+    job_id = await _seed_claim_and_ack(client, admin_headers, gateway_headers)
+
+    resp = await client.post(f"/gateway/v1/jobs/{job_id}/failed", json=FAILED_BODY, headers=gateway_headers)
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"status": "failed", "jobId": job_id}
+    row = await _job_row(client, admin_headers, job_id)
+    assert row["state"] == "FAILED"
+    assert row["failureCode"] == "DISPATCH_CONTRACT_ERROR"
+    assert row["failureReason"] == "PluginReportedFailureError"
+    assert row["failedAt"] is not None
+    events = [e for e in await app.state.audit_store.list_recent(limit=50) if e.event_type == "JOB_FAILED_REPORTED"]
+    assert len(events) == 1
+    assert events[0].resource_id == job_id
+    assert events[0].tenant_id == TEST_TENANT_ID
+    assert events[0].detail == {"errorCode": "DISPATCH_CONTRACT_ERROR", "reason": "PluginReportedFailureError"}
+
+
+async def test_report_failed_is_idempotent_and_audited_once(client, admin_headers, gateway_headers, app) -> None:
+    job_id = await _seed_claim_and_ack(client, admin_headers, gateway_headers)
+    url = f"/gateway/v1/jobs/{job_id}/failed"
+
+    first = await client.post(url, json=FAILED_BODY, headers=gateway_headers)
+    second = await client.post(url, json=FAILED_BODY, headers=gateway_headers)
+
+    assert first.status_code == second.status_code == 200
+    assert await _job_state(client, admin_headers, job_id) == "FAILED"
+    events = [e for e in await app.state.audit_store.list_recent(limit=50) if e.event_type == "JOB_FAILED_REPORTED"]
+    assert len(events) == 1
+
+
+async def test_a_failed_job_is_not_offered_again(client, admin_headers, gateway_headers) -> None:
+    job_id = await _seed_claim_and_ack(client, admin_headers, gateway_headers)
+    await client.post(f"/gateway/v1/jobs/{job_id}/failed", json=FAILED_BODY, headers=gateway_headers)
+
+    poll = await client.post("/gateway/v1/jobs/poll", json={"maxJobs": 20}, headers=gateway_headers)
+
+    # 204: nothing to claim.
+    assert poll.status_code == 204
+
+
+async def test_report_failed_for_a_completed_job_is_409_and_keeps_it_completed(client, admin_headers, gateway_headers) -> None:
+    job_id = await _seed_claim_and_ack(client, admin_headers, gateway_headers)
+    await client.post(
+        f"/gateway/v1/jobs/{job_id}/results",
+        json={"attemptToken": "attempt-1", "pluginId": "tls-scanner", "pluginVersion": "2.1", "certificates": [CERT]},
+        headers=gateway_headers,
+    )
+
+    resp = await client.post(f"/gateway/v1/jobs/{job_id}/failed", json=FAILED_BODY, headers=gateway_headers)
+
+    assert resp.status_code == 409
+    assert await _job_state(client, admin_headers, job_id) == "COMPLETED"
+
+
+async def test_report_failed_for_a_job_not_acknowledged_is_409(client, admin_headers, gateway_headers) -> None:
+    seed_resp = await client.post("/admin/jobs", json=job_body(), headers=admin_headers)
+    job_id = seed_resp.json()["jobId"]
+
+    resp = await client.post(f"/gateway/v1/jobs/{job_id}/failed", json=FAILED_BODY, headers=gateway_headers)
+
+    assert resp.status_code == 409
+    assert await _job_state(client, admin_headers, job_id) == "AVAILABLE"
+
+
+async def test_report_failed_for_an_unknown_job_is_404(client, gateway_headers) -> None:
+    resp = await client.post("/gateway/v1/jobs/no-such-job/failed", json=FAILED_BODY, headers=gateway_headers)
+
+    assert resp.status_code == 404
+
+
+async def test_report_failed_without_auth_is_401(client, admin_headers, gateway_headers) -> None:
+    job_id = await _seed_claim_and_ack(client, admin_headers, gateway_headers)
+
+    resp = await client.post(f"/gateway/v1/jobs/{job_id}/failed", json=FAILED_BODY)
+
+    assert resp.status_code == 401
+    assert await _job_state(client, admin_headers, job_id) == "ACKNOWLEDGED"
+
+
+@pytest.mark.parametrize("field,value", [
+    ("errorCode", "plugin said: host 10.0.0.5 refused"),
+    ("errorCode", ""),
+    ("reason", "x" * 101),
+    ("reason", "password=hunter2 rejected"),
+])
+async def test_report_failed_accepts_identifiers_only(client, admin_headers, gateway_headers, field, value) -> None:
+    job_id = await _seed_claim_and_ack(client, admin_headers, gateway_headers)
+
+    resp = await client.post(
+        f"/gateway/v1/jobs/{job_id}/failed", json={**FAILED_BODY, field: value}, headers=gateway_headers,
+    )
+
+    assert resp.status_code in (400, 422)
+    assert await _job_state(client, admin_headers, job_id) == "ACKNOWLEDGED"
+
+
+async def test_report_failed_from_a_different_gateway_is_409() -> None:
+    other_token = "other-gateway-token"
+    other_gateway_id = "gw_other"
+    app = create_app(
+        settings=make_test_settings(
+            gateway_tokens_json=json.dumps({DEV_TOKEN: DEV_GATEWAY_ID, other_token: other_gateway_id}),
+            gateway_tenants_json=json.dumps({DEV_GATEWAY_ID: TEST_TENANT_ID, other_gateway_id: TEST_TENANT_ID}),
+        )
+    )
+    async with app.router.lifespan_context(app):
+        await seed_fixture_tenant_and_target(app)
+        transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            admin_headers = {"X-Admin-Token": "test-admin-token"}
+            gateway_headers = {"Authorization": f"Bearer {DEV_TOKEN}"}
+            other_headers = {"Authorization": f"Bearer {other_token}"}
+            job_id = await _seed_claim_and_ack(client, admin_headers, gateway_headers)
+
+            resp = await client.post(f"/gateway/v1/jobs/{job_id}/failed", json=FAILED_BODY, headers=other_headers)
+
+            assert resp.status_code == 409
+            assert await _job_state(client, admin_headers, job_id) == "ACKNOWLEDGED"
+
+
+async def test_a_failed_job_is_never_reissued_as_orphaned(client, admin_headers, gateway_headers, app, clock) -> None:
+    from datetime import timedelta
+
+    from saas_job_api.health import GatewayStatus
+    from saas_job_api.orchestrator.scheduler_tick import reissue_orphaned_jobs
+
+    job_id = await _seed_claim_and_ack(client, admin_headers, gateway_headers)
+    await client.post(f"/gateway/v1/jobs/{job_id}/failed", json=FAILED_BODY, headers=gateway_headers)
+    await app.state.health_store.upsert(
+        GatewayStatus(
+            gateway_id=DEV_GATEWAY_ID, tenant_id=None, last_heartbeat_at=clock.now() - timedelta(seconds=3000),
+            gateway_version="1.0", container_runtime_status="DOWN", last_successful_job_at=None, last_error=None,
+        )
+    )
+
+    reissued = await reissue_orphaned_jobs(
+        job_store=app.state.store, health_store=app.state.health_store, clock=clock, sla_seconds=1.0,
+        degraded_after_seconds=90.0, unreachable_after_seconds=300.0, failed_after_seconds=1800.0,
+    )
+
+    assert reissued == 0
+    assert await _job_state(client, admin_headers, job_id) == "FAILED"

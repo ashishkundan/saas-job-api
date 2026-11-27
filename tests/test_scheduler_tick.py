@@ -387,6 +387,20 @@ async def test_schedule_fires_again_once_the_previous_job_completed() -> None:
     assert await _tick(schedule_store, target_store, job_store, NOW + timedelta(hours=1)) == 1
 
 
+async def test_schedule_fires_again_once_the_previous_job_failed() -> None:
+    schedule_store, target_store, job_store = await _stores()
+    await schedule_store.create(_schedule())
+    await _tick(schedule_store, target_store, job_store, NOW)
+    (job,) = await job_store.list_all()
+    # Acknowledged just before the next run: without FAILED being terminal it
+    # would still count as running and block this run.
+    job.state = JobState.FAILED
+    job.ack_received_at = NOW + timedelta(minutes=59)
+
+    assert await _tick(schedule_store, target_store, job_store, NOW + timedelta(hours=1),
+                       running_job_timeout_seconds=7200) == 1
+
+
 async def test_running_job_blocks_until_the_running_timeout_then_counts_as_stuck() -> None:
     schedule_store, target_store, job_store = await _stores()
     await schedule_store.create(_schedule())

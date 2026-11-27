@@ -18,6 +18,15 @@ class JobState(StrEnum):
     # touches ACKNOWLEDGED jobs - never reissues a job that actually
     # finished just because its gateway later goes unreachable.
     COMPLETED = "COMPLETED"
+    # Set when the gateway that acknowledged the job reports it failed for
+    # good (POST /gateway/v1/jobs/{jobId}/failed): the plugin reported a
+    # failure, the job was invalid, or its retries ran out. Terminal like
+    # COMPLETED: never reissued and never open for the scheduler's overlap
+    # guard, so the next scheduled run goes ahead.
+    FAILED = "FAILED"
+
+
+TERMINAL_JOB_STATES = frozenset({JobState.COMPLETED, JobState.FAILED})
 
 
 @dataclass
@@ -48,6 +57,13 @@ class JobRecord:
     ack_received_at: datetime | None = None
     ack_payload_hash: str | None = None
     ack_local_record_version: int | None = None
+
+    # FAILED only: the gateway's terminal code (e.g. DISPATCH_CONTRACT_ERROR,
+    # DISPATCH_ATTEMPTS_EXHAUSTED) and the error class behind it (e.g.
+    # PluginReportedFailureError). Identifiers only, never free text.
+    failure_code: str | None = None
+    failure_reason: str | None = None
+    failed_at: datetime | None = None
 
     def is_eligible(self, now: datetime) -> bool:
         if self.state == JobState.AVAILABLE:

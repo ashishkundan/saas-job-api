@@ -132,3 +132,15 @@ class JobStoreBase(ABC):
         doesn't match the job's ack_gateway_id (mirrors acknowledge()'s
         own binding check), or NotFoundError for an unknown job_id."""
         pass
+
+    @abstractmethod
+    async def mark_failed(
+        self, *, job_id: str, gateway_id: str, failure_code: str, failure_reason: str | None, now: datetime,
+    ) -> JobRecord:
+        """Transition an ACKNOWLEDGED job to FAILED when the gateway that
+        acknowledged it reports a terminal failure. Idempotent for that
+        gateway: a job already FAILED is returned unchanged (a retried
+        report). Raises NotFoundError for an unknown job_id and ConflictError
+        if the job is COMPLETED, not ACKNOWLEDGED, or acknowledged by another
+        gateway (e.g. reissued while this one was away)."""
+        pass

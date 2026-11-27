@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from .domain import JobRecord, JobState
+from .domain import TERMINAL_JOB_STATES, JobRecord, JobState
 from .errors import ConflictError, NotFoundError
 from .store_base import JobStoreBase
 from .time_provider import Clock, RealClock
@@ -57,7 +57,7 @@ class MemoryJobStore(JobStoreBase):
     ) -> str | None:
         async with self._lock:
             for job in sorted(self._jobs.values(), key=lambda j: j.scheduled_at, reverse=True):
-                if (job.tenant_id, job.target_id) != (tenant_id, target_id) or job.state == JobState.COMPLETED:
+                if (job.tenant_id, job.target_id) != (tenant_id, target_id) or job.state in TERMINAL_JOB_STATES:
                     continue
                 if job.payload.get("scheduleId") != schedule_id:
                     continue
@@ -195,4 +195,23 @@ class MemoryJobStore(JobStoreBase):
             if job.ack_gateway_id != gateway_id:
                 raise ConflictError("gateway/job binding mismatch")
             job.state = JobState.COMPLETED
+            return job
+
+    async def mark_failed(
+        self, *, job_id: str, gateway_id: str, failure_code: str, failure_reason: str | None, now: datetime,
+    ) -> JobRecord:
+        async with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                raise NotFoundError(f"unknown job: {job_id}")
+            if job.ack_gateway_id != gateway_id:
+                raise ConflictError("gateway/job binding mismatch")
+            if job.state == JobState.FAILED:
+                return job
+            if job.state != JobState.ACKNOWLEDGED:
+                raise ConflictError(f"job is {job.state.value}, not ACKNOWLEDGED")
+            job.state = JobState.FAILED
+            job.failure_code = failure_code
+            job.failure_reason = failure_reason
+            job.failed_at = now
             return job

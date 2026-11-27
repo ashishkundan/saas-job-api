@@ -72,12 +72,12 @@ class PostgresJobStore(JobStoreBase):
     async def open_schedule_job(
         self, *, tenant_id: str, target_id: str, schedule_id: str, acknowledged_after: datetime
     ) -> str | None:
-        # Served by ix_jobs_open_by_target (migration 013): only unfinished
+        # Served by ix_jobs_open_by_target (migrations 013, 014): only unfinished
         # rows of one target are scanned, however large the jobs table grows.
         async with self.pool.acquire() as conn:
             return await conn.fetchval(
                 "SELECT job_id FROM jobs WHERE tenant_id = $1 AND target_id = $2 "
-                "AND state <> 'COMPLETED' AND payload->>'scheduleId' = $3 "
+                "AND state NOT IN ('COMPLETED', 'FAILED') AND payload->>'scheduleId' = $3 "
                 "AND (state <> 'ACKNOWLEDGED' OR COALESCE(ack_received_at, scheduled_at) > $4) "
                 "ORDER BY scheduled_at DESC LIMIT 1",
                 tenant_id, target_id, schedule_id, acknowledged_after,
@@ -253,6 +253,27 @@ class PostgresJobStore(JobStoreBase):
                 updated_row = await conn.fetchrow("SELECT * FROM jobs WHERE job_id = $1", job_id)
         return self._row_to_record(updated_row)
 
+    async def mark_failed(
+        self, *, job_id: str, gateway_id: str, failure_code: str, failure_reason: str | None, now: datetime,
+    ) -> JobRecord:
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                row = await conn.fetchrow("SELECT * FROM jobs WHERE job_id = $1 FOR UPDATE", job_id)
+                if row is None:
+                    raise NotFoundError(f"unknown job: {job_id}")
+                if row["ack_gateway_id"] != gateway_id:
+                    raise ConflictError("gateway/job binding mismatch")
+                if row["state"] == JobState.FAILED.value:
+                    return self._row_to_record(row)
+                if row["state"] != JobState.ACKNOWLEDGED.value:
+                    raise ConflictError(f"job is {row['state']}, not ACKNOWLEDGED")
+                updated_row = await conn.fetchrow(
+                    "UPDATE jobs SET state = 'FAILED', failure_code = $1, failure_reason = $2, failed_at = $3, "
+                    "updated_at = $3 WHERE job_id = $4 RETURNING *",
+                    failure_code, failure_reason, now, job_id,
+                )
+        return self._row_to_record(updated_row)
+
     def _row_to_record(self, row: asyncpg.Record) -> JobRecord:
         """Convert database row to JobRecord."""
         return JobRecord(
@@ -276,6 +297,9 @@ class PostgresJobStore(JobStoreBase):
             ack_received_at=row["ack_received_at"],
             ack_payload_hash=row["ack_payload_hash"],
             ack_local_record_version=row["ack_local_record_version"],
+            failure_code=row["failure_code"],
+            failure_reason=row["failure_reason"],
+            failed_at=row["failed_at"],
             acknowledged_receipts=set(
                 tuple(pair) for pair in json.loads(row["acknowledged_receipts"])
             ),

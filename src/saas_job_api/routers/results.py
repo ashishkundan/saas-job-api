@@ -1,4 +1,4 @@
-"""POST /gateway/v1/jobs/{jobId}/results + /interrupted (Phase 2.6).
+"""POST /gateway/v1/jobs/{jobId}/results + /failed + /interrupted (Phase 2.6).
 
 Gateway-authenticated the same way poll/received already are
 (authenticated_gateway), and bound to the job the same way acknowledge()
@@ -18,9 +18,10 @@ from fastapi import APIRouter, Depends, Request
 from ..audit import record_audit_event
 from ..audit_store_base import AuditLogStoreBase
 from ..auth import authenticated_gateway
+from ..domain import JobState
 from ..errors import BadRequestError, NotFoundError
 from ..inventory_store_base import InventoryStoreBase
-from ..models.results import ReportInterruptedRequest, SubmitResultRequest, SubmitResultResponse
+from ..models.results import ReportFailedRequest, ReportInterruptedRequest, SubmitResultRequest, SubmitResultResponse
 from ..store_base import JobStoreBase
 from ..time_provider import Clock
 
@@ -120,6 +121,55 @@ async def submit_result(
     )
 
     return SubmitResultResponse(accepted=outcome.accepted, dedupe=outcome.dedupe, recordCount=outcome.record_count)
+
+
+@router.post("/{job_id}/failed")
+async def report_failed(
+    job_id: str,
+    body: ReportFailedRequest,
+    job_store: JobStoreBase = Depends(get_job_store),
+    audit_store: AuditLogStoreBase = Depends(get_audit_store),
+    clock: Clock = Depends(get_clock),
+    gateway_id: str = Depends(authenticated_gateway),
+) -> dict[str, str]:
+    """The acknowledging gateway gave up on the job: ACKNOWLEDGED -> FAILED.
+
+    409 if this gateway doesn't own the job (any more) or it already
+    COMPLETED; the gateway then stops reporting. A retried report of a job
+    already FAILED returns 200 again and writes no second audit entry."""
+    _check_job_id(job_id, body.job_id)
+
+    before = await job_store.get(job_id)
+    if before is None:
+        raise NotFoundError(f"unknown job: {job_id}")
+    # Read before mark_failed: the memory store hands out the live record.
+    first_report = before.state != JobState.FAILED
+    job = await job_store.mark_failed(
+        job_id=job_id, gateway_id=gateway_id, failure_code=body.error_code,
+        failure_reason=body.reason, now=clock.now(),
+    )
+
+    if first_report:
+        await record_audit_event(
+            audit_store,
+            event_type="JOB_FAILED_REPORTED",
+            actor=gateway_id,
+            tenant_id=job.tenant_id,
+            resource_type="job",
+            resource_id=job_id,
+            detail={"errorCode": body.error_code, "reason": body.reason},
+            now=job.failed_at or clock.now(),
+        )
+
+    logger.info(
+        "job_failed_reported",
+        extra={
+            "event": "job_failed_reported", "job_id": job_id, "gateway_id": gateway_id,
+            "error_code": body.error_code, "reason": body.reason, "dedupe": not first_report,
+        },
+    )
+
+    return {"status": "failed", "jobId": job_id}
 
 
 @router.post("/{job_id}/interrupted")
