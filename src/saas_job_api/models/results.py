@@ -62,6 +62,8 @@ class ReportFailedRequest(BaseModel):
     attempt_token: str = Field(alias="attemptToken", max_length=200)
     error_code: str = Field(alias="errorCode", pattern=r"^[A-Za-z0-9_.:-]{1,64}$")
     reason: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,100}$")
+    # Why the plugin itself says it failed (gateway plugin error codes, e.g. ACCESS_DENIED).
+    plugin_error_code: str | None = Field(default=None, alias="pluginErrorCode", pattern=r"^[A-Z][A-Z0-9_]{0,47}$")
 
 
 class ReportInterruptedRequest(BaseModel):

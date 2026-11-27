@@ -117,6 +117,7 @@ async def list_jobs(tenantId: str | None = None, store: JobStoreBase = Depends(g
             "failureCode": r.failure_code,
             "failureReason": r.failure_reason,
             "failedAt": r.failed_at.isoformat() if r.failed_at else None,
+            "pluginErrorCode": r.plugin_error_code,
         }
         for r in records
     ]

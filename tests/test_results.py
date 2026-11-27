@@ -298,11 +298,28 @@ async def test_report_failed_moves_the_job_to_failed_with_its_codes(client, admi
     assert row["failureCode"] == "DISPATCH_CONTRACT_ERROR"
     assert row["failureReason"] == "PluginReportedFailureError"
     assert row["failedAt"] is not None
+    assert row["pluginErrorCode"] is None  # an older gateway or an unclassified plugin failure
     events = [e for e in await app.state.audit_store.list_recent(limit=50) if e.event_type == "JOB_FAILED_REPORTED"]
     assert len(events) == 1
     assert events[0].resource_id == job_id
     assert events[0].tenant_id == TEST_TENANT_ID
-    assert events[0].detail == {"errorCode": "DISPATCH_CONTRACT_ERROR", "reason": "PluginReportedFailureError"}
+    assert events[0].detail == {
+        "errorCode": "DISPATCH_CONTRACT_ERROR", "reason": "PluginReportedFailureError", "pluginErrorCode": None,
+    }
+
+
+async def test_report_failed_keeps_the_plugins_error_code(client, admin_headers, gateway_headers, app) -> None:
+    job_id = await _seed_claim_and_ack(client, admin_headers, gateway_headers)
+
+    resp = await client.post(
+        f"/gateway/v1/jobs/{job_id}/failed", json={**FAILED_BODY, "pluginErrorCode": "ACCESS_DENIED"},
+        headers=gateway_headers,
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert (await _job_row(client, admin_headers, job_id))["pluginErrorCode"] == "ACCESS_DENIED"
+    (event,) = [e for e in await app.state.audit_store.list_recent(limit=50) if e.event_type == "JOB_FAILED_REPORTED"]
+    assert event.detail["pluginErrorCode"] == "ACCESS_DENIED"
 
 
 async def test_report_failed_is_idempotent_and_audited_once(client, admin_headers, gateway_headers, app) -> None:
@@ -372,6 +389,8 @@ async def test_report_failed_without_auth_is_401(client, admin_headers, gateway_
     ("errorCode", ""),
     ("reason", "x" * 101),
     ("reason", "password=hunter2 rejected"),
+    ("pluginErrorCode", "access denied"),
+    ("pluginErrorCode", "X" * 49),
 ])
 async def test_report_failed_accepts_identifiers_only(client, admin_headers, gateway_headers, field, value) -> None:
     job_id = await _seed_claim_and_ack(client, admin_headers, gateway_headers)

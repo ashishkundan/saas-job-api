@@ -146,7 +146,7 @@ async def report_failed(
     first_report = before.state != JobState.FAILED
     job = await job_store.mark_failed(
         job_id=job_id, gateway_id=gateway_id, failure_code=body.error_code,
-        failure_reason=body.reason, now=clock.now(),
+        failure_reason=body.reason, now=clock.now(), plugin_error_code=body.plugin_error_code,
     )
 
     if first_report:
@@ -157,7 +157,7 @@ async def report_failed(
             tenant_id=job.tenant_id,
             resource_type="job",
             resource_id=job_id,
-            detail={"errorCode": body.error_code, "reason": body.reason},
+            detail={"errorCode": body.error_code, "reason": body.reason, "pluginErrorCode": body.plugin_error_code},
             now=job.failed_at or clock.now(),
         )
 
@@ -165,7 +165,8 @@ async def report_failed(
         "job_failed_reported",
         extra={
             "event": "job_failed_reported", "job_id": job_id, "gateway_id": gateway_id,
-            "error_code": body.error_code, "reason": body.reason, "dedupe": not first_report,
+            "error_code": body.error_code, "reason": body.reason, "plugin_error_code": body.plugin_error_code,
+            "dedupe": not first_report,
         },
     )
 

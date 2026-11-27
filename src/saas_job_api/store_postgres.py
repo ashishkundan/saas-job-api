@@ -255,6 +255,7 @@ class PostgresJobStore(JobStoreBase):
 
     async def mark_failed(
         self, *, job_id: str, gateway_id: str, failure_code: str, failure_reason: str | None, now: datetime,
+        plugin_error_code: str | None = None,
     ) -> JobRecord:
         async with self.pool.acquire() as conn:
             async with conn.transaction():
@@ -269,8 +270,8 @@ class PostgresJobStore(JobStoreBase):
                     raise ConflictError(f"job is {row['state']}, not ACKNOWLEDGED")
                 updated_row = await conn.fetchrow(
                     "UPDATE jobs SET state = 'FAILED', failure_code = $1, failure_reason = $2, failed_at = $3, "
-                    "updated_at = $3 WHERE job_id = $4 RETURNING *",
-                    failure_code, failure_reason, now, job_id,
+                    "plugin_error_code = $5, updated_at = $3 WHERE job_id = $4 RETURNING *",
+                    failure_code, failure_reason, now, job_id, plugin_error_code,
                 )
         return self._row_to_record(updated_row)
 
@@ -300,6 +301,7 @@ class PostgresJobStore(JobStoreBase):
             failure_code=row["failure_code"],
             failure_reason=row["failure_reason"],
             failed_at=row["failed_at"],
+            plugin_error_code=row["plugin_error_code"],
             acknowledged_receipts=set(
                 tuple(pair) for pair in json.loads(row["acknowledged_receipts"])
             ),

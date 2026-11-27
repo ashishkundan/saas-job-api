@@ -199,6 +199,7 @@ class MemoryJobStore(JobStoreBase):
 
     async def mark_failed(
         self, *, job_id: str, gateway_id: str, failure_code: str, failure_reason: str | None, now: datetime,
+        plugin_error_code: str | None = None,
     ) -> JobRecord:
         async with self._lock:
             job = self._jobs.get(job_id)
@@ -214,4 +215,5 @@ class MemoryJobStore(JobStoreBase):
             job.failure_code = failure_code
             job.failure_reason = failure_reason
             job.failed_at = now
+            job.plugin_error_code = plugin_error_code
             return job

@@ -64,6 +64,9 @@ class JobRecord:
     failure_code: str | None = None
     failure_reason: str | None = None
     failed_at: datetime | None = None
+    # The plugin's own classification (e.g. ACCESS_DENIED, TARGET_UNREACHABLE),
+    # when the plugin gave one; the gateway validates it against its fixed list.
+    plugin_error_code: str | None = None
 
     def is_eligible(self, now: datetime) -> bool:
         if self.state == JobState.AVAILABLE:

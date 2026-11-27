@@ -136,6 +136,7 @@ class JobStoreBase(ABC):
     @abstractmethod
     async def mark_failed(
         self, *, job_id: str, gateway_id: str, failure_code: str, failure_reason: str | None, now: datetime,
+        plugin_error_code: str | None = None,
     ) -> JobRecord:
         """Transition an ACKNOWLEDGED job to FAILED when the gateway that
         acknowledged it reports a terminal failure. Idempotent for that
