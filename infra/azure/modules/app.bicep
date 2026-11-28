@@ -194,7 +194,8 @@ resource sql 'Microsoft.App/jobs@2024-03-01' = {
         {
           name: 'sql'
           image: sqlImage
-          command: ['/bin/sh', '-c', sqlScript]
+          // A Windows checkout may give the file CRLF line endings: /bin/sh needs LF.
+          command: ['/bin/sh', '-c', replace(sqlScript, '\r', '')]
           resources: { cpu: json('0.25'), memory: '0.5Gi' }
           env: [
             { name: 'DATABASE_URL', secretRef: 'database-url' }
