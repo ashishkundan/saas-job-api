@@ -43,6 +43,13 @@ param postgresVmSize string = 'Standard_B2ats_v2'
 @description('SSH public key for the PostgreSQL VM (required by Azure; SSH is not reachable). Only used when postgresHosting = vm.')
 param postgresVmSshPublicKey string = ''
 
+@description('Second octet of the VNet (10.<octet>.0.0/16): dev 40, prod 41.')
+param networkOctet int = 40
+@description('Subnet for the gateway VM and its scan targets.')
+param workloadSubnetName string = 'snet-testlab'
+@description('Resource group of the container registry (empty: the app resource group).')
+param acrResourceGroup string = ''
+
 @description('API replicas: min stays 1 so the in-process scheduler keeps running.')
 param minReplicas int = 1
 param maxReplicas int = 2
@@ -58,7 +65,7 @@ var names = {
 module network 'modules/network.bicep' = {
   name: 'cv360-network'
   scope: resourceGroup(names.network)
-  params: { env: env, location: location }
+  params: { env: env, location: location, octet: networkOctet, workloadSubnetName: workloadSubnetName }
 }
 
 module monitor 'modules/monitor.bicep' = {
@@ -89,7 +96,7 @@ module dataVm 'modules/data-vm.bicep' = if (postgresHosting == 'vm') {
     env: env
     location: location
     subnetId: network.outputs.pgVmSubnetId
-    privateIp: '10.40.4.4'
+    privateIp: '10.${networkOctet}.4.4'
     allowedCidr: network.outputs.containerAppsPrefix
     adminLogin: postgresAdminLogin
     adminPassword: postgresAdminPassword
@@ -122,6 +129,7 @@ module app 'modules/app.bicep' = {
     apiImage: apiImage
     sqlImage: sqlImage
     acrName: acrName
+    acrResourceGroup: empty(acrResourceGroup) ? names.app : acrResourceGroup
     infrastructureSubnetId: network.outputs.containerAppsSubnetId
     logAnalyticsWorkspaceId: monitor.outputs.workspaceId
     identityId: security.outputs.apiIdentityId

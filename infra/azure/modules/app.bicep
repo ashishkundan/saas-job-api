@@ -6,6 +6,8 @@ param location string
 param apiImage string
 param sqlImage string
 param acrName string
+@description('Resource group of the registry (shared between environments).')
+param acrResourceGroup string
 param infrastructureSubnetId string
 param logAnalyticsWorkspaceId string
 param identityId string
@@ -42,18 +44,11 @@ var settings = [
 
 var secretEnv = [for s in vaultSecrets: { name: s.env, secretRef: s.name }]
 
-resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' existing = {
-  name: acrName
-}
-
-resource pull 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(registry.id, identityId, acrPull)
-  scope: registry
-  properties: {
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', acrPull)
-    principalId: identityPrincipalId
-    principalType: 'ServicePrincipal'
-  }
+// AcrPull for the API identity, granted where the registry lives.
+module pull 'acr-pull.bicep' = {
+  name: 'cv360-acr-pull-${env}'
+  scope: resourceGroup(acrResourceGroup)
+  params: { acrName: acrName, identityId: identityId, identityPrincipalId: identityPrincipalId, roleId: acrPull }
 }
 
 resource environment 'Microsoft.App/managedEnvironments@2024-03-01' = {
@@ -73,7 +68,7 @@ resource environment 'Microsoft.App/managedEnvironments@2024-03-01' = {
 }
 
 var identity = { type: 'UserAssigned', userAssignedIdentities: { '${identityId}': {} } }
-var registries = [{ server: registry.properties.loginServer, identity: identityId }]
+var registries = [{ server: '${acrName}.azurecr.io', identity: identityId }]
 
 resource api 'Microsoft.App/containerApps@2024-03-01' = {
   name: 'ca-cv360-api-${env}'
