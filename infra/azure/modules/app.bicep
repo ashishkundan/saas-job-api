@@ -15,6 +15,10 @@ param identityPrincipalId string
 param keyVaultUri string
 param minReplicas int
 param maxReplicas int
+@description('Browser origins allowed to call the API (CORS), comma-separated. Empty: none.')
+param corsAllowOrigins string = ''
+@description('Anchored regex of extra allowed origins, e.g. Netlify deploy previews. Empty: none.')
+param corsAllowOriginRegex string = ''
 
 var acrPull = '7f951dda-4ed3-4680-a7ca-43fe172d538d' // AcrPull (built-in)
 
@@ -40,6 +44,9 @@ var settings = [
   // 2 replicas x 10 + the migration job stays under B1ms's ~35 connections.
   { name: 'SAAS_JOB_API_DB_POOL_MIN_SIZE', value: '2' }
   { name: 'SAAS_JOB_API_DB_POOL_MAX_SIZE', value: '10' }
+  // Customer portal in the browser (empty = no CORS, as before).
+  { name: 'SAAS_JOB_API_CORS_ALLOW_ORIGINS', value: corsAllowOrigins }
+  { name: 'SAAS_JOB_API_CORS_ALLOW_ORIGIN_REGEX', value: corsAllowOriginRegex }
 ]
 
 var secretEnv = [for s in vaultSecrets: { name: s.env, secretRef: s.name }]

@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from .certs import CertificateAuthority, generate_ca
 from .config import Settings, settings as default_settings
@@ -186,6 +187,18 @@ def create_app(*, settings: Settings | None = None, clock: Clock | None = None) 
             await close_store(app.state.store)
 
     install_exception_handlers(app)
+    if cfg.cors_origins or cfg.cors_allow_origin_regex:
+        # Customer portal in the browser. Bearer tokens only, no cookies,
+        # so allow_credentials stays off.
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cfg.cors_origins,
+            allow_origin_regex=cfg.cors_allow_origin_regex or None,
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+            allow_headers=["Authorization", "Content-Type"],
+            allow_credentials=False,
+            max_age=600,
+        )
     app.include_router(gateway.router)
     app.include_router(gateway_config.router)
     app.include_router(admin.router)
