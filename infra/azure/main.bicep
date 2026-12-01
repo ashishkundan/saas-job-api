@@ -54,6 +54,11 @@ param acrResourceGroup string = ''
 param minReplicas int = 1
 param maxReplicas int = 2
 
+@description('Browser origins allowed to call the API (CORS), comma-separated. Empty: none.')
+param corsAllowOrigins string = ''
+@description('Anchored regex of extra allowed browser origins (e.g. Netlify deploy previews). Empty: none.')
+param corsAllowOriginRegex string = ''
+
 var names = {
   network: 'rg-cv360-network-${env}'
   data: 'rg-cv360-data-${env}'
@@ -137,6 +142,8 @@ module app 'modules/app.bicep' = {
     keyVaultUri: security.outputs.keyVaultUri
     minReplicas: minReplicas
     maxReplicas: maxReplicas
+    corsAllowOrigins: corsAllowOrigins
+    corsAllowOriginRegex: corsAllowOriginRegex
   }
 }
 

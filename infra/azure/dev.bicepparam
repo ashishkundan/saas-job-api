@@ -7,6 +7,11 @@ param env = 'dev'
 param location = 'australiaeast'
 param apiImage = readEnvironmentVariable('API_IMAGE', '')
 
+// Customer portal (Netlify site silly-dolphin-7f6fe1, its deploy previews, and
+// the Vite dev server for local testing) may call the dev API from a browser.
+param corsAllowOrigins = 'https://silly-dolphin-7f6fe1.netlify.app,http://localhost:5173'
+param corsAllowOriginRegex = '^https://deploy-preview-[0-9]+--silly-dolphin-7f6fe1\\.netlify\\.app$'
+
 // Burstable Flexible Server capacity in australiaeast: B1ms refused since
 // 2026-11-18, B2ats_v2 on 2026-11-26 (CapacityNotAvailable). Until it is back,
 // dev runs PostgreSQL on a VM (modules/data-vm.bicep, ~AUD 17/month).

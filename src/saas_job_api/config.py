@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -91,6 +92,44 @@ class Settings(BaseSettings):
     audit_retention_sweep_enabled: bool = True
     audit_retention_sweep_interval_seconds: float = 3_600.0  # 1h
     audit_retention_sweep_batch_size: int = 500
+
+    # Browser origins allowed to call the API (CORS), for the customer
+    # portal. Comma-separated exact origins, e.g.
+    # "https://portal.example.com,http://localhost:5173", plus an optional
+    # regex for generated addresses such as Netlify deploy previews. Both
+    # empty (the default) = no CORS middleware at all, so browsers on other
+    # origins are refused exactly as before. CORS only lets a page read the
+    # response; every route still needs its normal token.
+    cors_allow_origins: str = ""
+    cors_allow_origin_regex: str = ""
+
+    @property
+    def cors_origins(self) -> list[str]:
+        return [o.strip().rstrip("/") for o in self.cors_allow_origins.split(",") if o.strip()]
+
+    @field_validator("cors_allow_origins")
+    @classmethod
+    def _validate_cors_origins(cls, value: str) -> str:
+        for origin in (o.strip() for o in value.split(",")):
+            if not origin:
+                continue
+            if origin == "*" or not origin.startswith(("https://", "http://")):
+                raise ValueError(
+                    "SAAS_JOB_API_CORS_ALLOW_ORIGINS must list exact http(s) origins; '*' is not allowed"
+                )
+        return value
+
+    @field_validator("cors_allow_origin_regex")
+    @classmethod
+    def _validate_cors_regex(cls, value: str) -> str:
+        if value:
+            try:
+                re.compile(value)
+            except re.error as exc:
+                raise ValueError(f"SAAS_JOB_API_CORS_ALLOW_ORIGIN_REGEX is not a valid regex: {exc}") from None
+            if not (value.startswith("^") and value.endswith("$")):
+                raise ValueError("SAAS_JOB_API_CORS_ALLOW_ORIGIN_REGEX must be anchored with ^ and $")
+        return value
 
     @property
     def gateway_tokens(self) -> dict[str, str]:
