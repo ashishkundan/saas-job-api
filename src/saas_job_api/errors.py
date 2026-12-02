@@ -15,6 +15,10 @@ class ForbiddenError(Exception):
     """Authenticated, but the claimed identity does not match the token binding."""
 
 
+class PasswordChangeRequiredError(Exception):
+    """Signed in with a temporary password: only changing the password is allowed."""
+
+
 class ConflictError(Exception):
     """Unknown job, stale/invalid receipt token, or gateway/job binding mismatch."""
 
@@ -49,6 +53,10 @@ def install_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(ForbiddenError)
     async def _on_forbidden(_: Request, __: ForbiddenError) -> JSONResponse:
         return JSONResponse(status_code=403, content={"error": "FORBIDDEN"})
+
+    @app.exception_handler(PasswordChangeRequiredError)
+    async def _on_password_change_required(_: Request, __: PasswordChangeRequiredError) -> JSONResponse:
+        return JSONResponse(status_code=403, content={"error": "PASSWORD_CHANGE_REQUIRED"})
 
     @app.exception_handler(ConflictError)
     async def _on_conflict(_: Request, exc: ConflictError) -> JSONResponse:
