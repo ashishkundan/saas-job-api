@@ -167,6 +167,96 @@ async def test_platform_admin_deletes_a_tenant(client: httpx.AsyncClient, tenant
     assert again.status_code == 404
 
 
+# ---- Tenant input checks and rename ---------------------------------------
+
+
+@pytest.mark.parametrize("tenant_id", ["ab", "Tenant-A", "-acme", "acme corp", "acme/x", "a" * 51])
+async def test_creating_a_tenant_with_a_bad_id_is_rejected(
+    client: httpx.AsyncClient, platform_admin_token: str, tenant_id: str
+) -> None:
+    resp = await client.post(
+        "/admin/v1/tenants", json={"tenantId": tenant_id, "name": "Acme"}, headers=_auth(platform_admin_token)
+    )
+
+    assert resp.status_code == 400, resp.text
+
+
+async def test_creating_a_tenant_accepts_a_50_character_id(client: httpx.AsyncClient, platform_admin_token: str) -> None:
+    resp = await client.post(
+        "/admin/v1/tenants", json={"tenantId": "a" * 50, "name": "Acme"}, headers=_auth(platform_admin_token)
+    )
+
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize("name", ["", "   ", "x" * 201, "bad\u0007name"])
+async def test_creating_a_tenant_with_a_bad_name_is_rejected(
+    client: httpx.AsyncClient, platform_admin_token: str, name: str
+) -> None:
+    resp = await client.post("/admin/v1/tenants", json={"name": name}, headers=_auth(platform_admin_token))
+
+    assert resp.status_code == 400, resp.text
+
+
+async def test_creating_a_tenant_trims_the_name(client: httpx.AsyncClient, platform_admin_token: str) -> None:
+    resp = await client.post("/admin/v1/tenants", json={"name": "  Acme Ltd  "}, headers=_auth(platform_admin_token))
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["name"] == "Acme Ltd"
+
+
+async def test_platform_admin_renames_a_tenant(app, client: httpx.AsyncClient, tenant_a: dict, platform_admin_token: str) -> None:
+    tenant_id = tenant_a["tenantId"]
+
+    resp = await client.patch(
+        f"/admin/v1/tenants/{tenant_id}", json={"name": "  Tenant A Renamed "}, headers=_auth(platform_admin_token)
+    )
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["tenantId"] == tenant_id
+    assert body["name"] == "Tenant A Renamed"
+    assert body["createdAt"] == tenant_a["createdAt"]
+    assert body["isActive"] is True
+    again = await client.get(f"/admin/v1/tenants/{tenant_id}", headers=_auth(platform_admin_token))
+    assert again.json()["name"] == "Tenant A Renamed"
+    events = [e for e in await app.state.audit_store.list_recent(tenant_id=tenant_id) if e.event_type == "TENANT_UPDATED"]
+    assert events and events[0].detail == {"oldName": "Tenant A", "newName": "Tenant A Renamed"}
+
+
+async def test_renaming_an_unknown_tenant_is_404(client: httpx.AsyncClient, platform_admin_token: str) -> None:
+    resp = await client.patch("/admin/v1/tenants/no-such-tenant", json={"name": "X"}, headers=_auth(platform_admin_token))
+
+    assert resp.status_code == 404
+
+
+async def test_tenant_admin_cannot_rename_their_tenant(
+    client: httpx.AsyncClient, tenant_a: dict, tenant_a_admin_token: str
+) -> None:
+    resp = await client.patch(
+        f"/admin/v1/tenants/{tenant_a['tenantId']}", json={"name": "Mine now"}, headers=_auth(tenant_a_admin_token)
+    )
+
+    assert resp.status_code == 403
+
+
+async def test_renaming_without_a_token_is_unauthorized(client: httpx.AsyncClient, tenant_a: dict) -> None:
+    resp = await client.patch(f"/admin/v1/tenants/{tenant_a['tenantId']}", json={"name": "X"})
+
+    assert resp.status_code == 401
+
+
+@pytest.mark.parametrize(
+    "payload", [{"name": ""}, {"name": "x" * 201}, {}, {"name": "X", "isActive": False}, {"name": "X", "tenantId": "other"}]
+)
+async def test_rename_rejects_bad_or_extra_fields(
+    client: httpx.AsyncClient, tenant_a: dict, platform_admin_token: str, payload: dict
+) -> None:
+    resp = await client.patch(f"/admin/v1/tenants/{tenant_a['tenantId']}", json=payload, headers=_auth(platform_admin_token))
+
+    assert resp.status_code == 400, resp.text
+
+
 # ---- Target CRUD ------------------------------------------------------------
 
 

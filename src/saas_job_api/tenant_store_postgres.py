@@ -38,6 +38,15 @@ class PostgresTenantStore(TenantStoreBase):
             rows = await conn.fetch("SELECT * FROM tenants ORDER BY created_at")
         return [self._row_to_tenant(row) for row in rows]
 
+    async def update_name(self, tenant_id: str, name: str) -> Tenant:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE tenants SET name = $2 WHERE tenant_id = $1 RETURNING *", tenant_id, name
+            )
+        if row is None:
+            raise NotFoundError(f"tenant not found: {tenant_id}")
+        return self._row_to_tenant(row)
+
     async def delete(self, tenant_id: str) -> None:
         async with self.pool.acquire() as conn:
             result = await conn.execute("DELETE FROM tenants WHERE tenant_id = $1", tenant_id)

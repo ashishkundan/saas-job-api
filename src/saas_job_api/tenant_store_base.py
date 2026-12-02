@@ -21,5 +21,9 @@ class TenantStoreBase(ABC):
         """Return every tenant (platform_admin fleet view)."""
 
     @abstractmethod
+    async def update_name(self, tenant_id: str, name: str) -> Tenant:
+        """Rename one tenant and return it. Raise NotFoundError if it doesn't exist."""
+
+    @abstractmethod
     async def delete(self, tenant_id: str) -> None:
         """Remove one tenant. Raise NotFoundError if it doesn't exist."""

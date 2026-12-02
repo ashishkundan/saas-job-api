@@ -1,4 +1,4 @@
-"""Tenant CRUD (Phase 2.5). Creating/listing/deleting tenants is a
+"""Tenant CRUD (Phase 2.5). Creating/listing/renaming/deleting tenants is a
 platform-level operation - platform_admin only. Reading a single tenant is
 open to any authenticated admin principal, scoped by require_tenant_access
 (platform_admin: any tenant; tenant_admin/tenant_viewer: only their own)."""
@@ -13,7 +13,7 @@ from ..auth import require_role, require_tenant_access, authenticated_admin_prin
 from ..errors import ConflictError, NotFoundError
 from ..identity import AdminRole
 from ..jwt_tokens import TokenClaims
-from ..models.tenancy import TenantCreateRequest, TenantResponse
+from ..models.tenancy import TenantCreateRequest, TenantResponse, TenantUpdateRequest
 from ..tenancy import Tenant, new_tenant_id
 from ..tenant_store_base import TenantStoreBase
 from ..time_provider import Clock
@@ -79,6 +79,29 @@ async def get_tenant(
     tenant = await store.get(tenant_id)
     if tenant is None:
         raise NotFoundError(f"tenant not found: {tenant_id}")
+    return _to_response(tenant)
+
+
+@router.patch("/{tenant_id}", response_model=TenantResponse)
+async def update_tenant(
+    tenant_id: str,
+    body: TenantUpdateRequest,
+    store: TenantStoreBase = Depends(get_tenant_store),
+    audit_store: AuditLogStoreBase = Depends(get_audit_store),
+    clock: Clock = Depends(get_clock),
+    claims: TokenClaims = Depends(require_role(AdminRole.PLATFORM_ADMIN)),
+) -> TenantResponse:
+    """Rename a tenant (platform_admin only, like create/delete)."""
+    before = await store.get(tenant_id)
+    if before is None:
+        raise NotFoundError(f"tenant not found: {tenant_id}")
+    old_name = before.name
+    tenant = await store.update_name(tenant_id, body.name)
+    await record_audit_event(
+        audit_store, event_type="TENANT_UPDATED", actor=claims.subject,
+        tenant_id=tenant_id, resource_type="tenant", resource_id=tenant_id, now=clock.now(),
+        detail={"oldName": old_name, "newName": tenant.name},
+    )
     return _to_response(tenant)
 
 

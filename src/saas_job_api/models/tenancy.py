@@ -9,11 +9,50 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
+# Matches the tenants.tenant_id column (VARCHAR(50)) and the portal's own check:
+# lower-case letters, digits, "-" and "_", 3-50 characters, starting with a
+# letter or digit. Generated ids (tenant_<12 hex>) fit.
+TENANT_ID_PATTERN = r"^[a-z0-9][a-z0-9_-]{2,49}$"
+TENANT_NAME_MAX = 200  # tenants.name is VARCHAR(200)
+
+
+def _clean_tenant_name(value: str) -> str:
+    name = value.strip()
+    if not name:
+        raise ValueError("name must not be blank")
+    if len(name) > TENANT_NAME_MAX:
+        raise ValueError(f"name must be at most {TENANT_NAME_MAX} characters")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+        raise ValueError("name must not contain control characters")
+    return name
+
+
 class TenantCreateRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    tenant_id: str | None = Field(default=None, alias="tenantId")
+    tenant_id: str | None = Field(default=None, alias="tenantId", pattern=TENANT_ID_PATTERN)
     name: str
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        return _clean_tenant_name(value)
+
+
+class TenantUpdateRequest(BaseModel):
+    """PATCH /admin/v1/tenants/{id}. Only the display name can change: the id
+    is referenced by gateways, targets and principals, and is_active is not
+    enforced anywhere yet, so exposing it would promise a block that doesn't
+    happen."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        return _clean_tenant_name(value)
 
 
 class TenantResponse(BaseModel):
