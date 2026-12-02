@@ -68,3 +68,6 @@ class AdminLoginResponse(BaseModel):
     expires_in: int = Field(alias="expiresIn")
     role: str
     tenant_id: str | None = Field(default=None, alias="tenantId")
+    # True after an admin set a temporary password: the token then only works
+    # for POST /admin/v1/me/password until the user picks their own.
+    must_change_password: bool = Field(default=False, alias="mustChangePassword")

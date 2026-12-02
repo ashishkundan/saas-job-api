@@ -14,7 +14,7 @@ from __future__ import annotations
 from fastapi import Depends, Header, Request
 
 from .config import Settings, settings as default_settings
-from .errors import ForbiddenError, UnauthorizedError
+from .errors import ForbiddenError, PasswordChangeRequiredError, UnauthorizedError
 from .identity import AdminRole
 from .jwt_tokens import InvalidTokenError, TokenClaims, verify_token
 
@@ -82,13 +82,43 @@ async def authenticated_admin_principal(
     which continues gating the pre-existing dev/test /admin/jobs routes
     behind a flag for one release before deletion in Phase 4."""
 
+    return await _verified_admin_claims(request, authorization, allow_pending_password_change=False)
+
+
+async def authenticated_admin_principal_allow_password_change(
+    request: Request,
+    authorization: str | None = Header(default=None),
+) -> TokenClaims:
+    """Like authenticated_admin_principal, but also lets through a user who
+    still has to replace a temporary password - only for POST /admin/v1/me/password."""
+
+    return await _verified_admin_claims(request, authorization, allow_pending_password_change=True)
+
+
+async def _verified_admin_claims(
+    request: Request, authorization: str | None, *, allow_pending_password_change: bool
+) -> TokenClaims:
     if not authorization or not authorization.startswith("Bearer "):
         raise UnauthorizedError()
     token = authorization.removeprefix("Bearer ").strip()
     try:
-        return verify_token(token, secret=get_settings(request).jwt_secret)
+        claims = verify_token(token, secret=get_settings(request).jwt_secret)
     except InvalidTokenError:
         raise UnauthorizedError() from None
+
+    # Re-read the account so disabling it takes effect on the next request,
+    # not when the token expires. A subject with no stored principal (tokens
+    # minted directly in tests/tools) is left to the signature check, as
+    # before this step.
+    rbac_store = getattr(request.app.state, "rbac_store", None)
+    if rbac_store is not None:
+        principal = await rbac_store.get_by_id(claims.subject)
+        if principal is not None:
+            if not principal.is_active:
+                raise UnauthorizedError()
+            if principal.must_change_password and not allow_pending_password_change:
+                raise PasswordChangeRequiredError()
+    return claims
 
 
 def require_role(role: AdminRole):

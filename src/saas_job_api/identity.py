@@ -74,3 +74,12 @@ class AdminPrincipal:
     role: AdminRole
     created_at: datetime
     tenant_id: str | None = None
+    # Step 6 (customer logins): a disabled principal can't sign in, and any
+    # token it already holds stops working on its next request
+    # (auth.authenticated_admin_principal re-reads the principal).
+    is_active: bool = True
+    # Set when an admin creates the account with a temporary password; until
+    # the user changes it, only POST /admin/v1/me/password is allowed.
+    must_change_password: bool = False
+    # principal_id of whoever created this account (None for the bootstrap admin).
+    created_by: str | None = None

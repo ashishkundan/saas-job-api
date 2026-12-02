@@ -40,7 +40,9 @@ async def login(
     settings: Settings = Depends(get_settings),
 ) -> AdminLoginResponse:
     principal = await store.get_by_username(body.username)
-    if principal is None or not verify_password(body.password, principal.password_hash):
+    # A disabled account gets the same 401 as a wrong password - the caller
+    # learns nothing about which usernames exist or are disabled.
+    if principal is None or not principal.is_active or not verify_password(body.password, principal.password_hash):
         # Logs the attempted username, never the password - useful for
         # brute-force/credential-stuffing detection either way (unknown
         # username or wrong password produce the identical audit entry,
@@ -70,4 +72,5 @@ async def login(
         expiresIn=int(settings.jwt_ttl_seconds),
         role=principal.role.value,
         tenantId=principal.tenant_id,
+        mustChangePassword=principal.must_change_password,
     )
