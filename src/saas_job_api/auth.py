@@ -114,7 +114,14 @@ async def _verified_admin_claims(
     if rbac_store is not None:
         principal = await rbac_store.get_by_id(claims.subject)
         if principal is not None:
-            if not principal.is_active:
+            # A role or customer change since the token was issued means the
+            # token's claims are stale: make the user sign in again rather
+            # than act with the old role for up to an hour.
+            if (
+                not principal.is_active
+                or principal.role.value != claims.role
+                or principal.tenant_id != claims.tenant_id
+            ):
                 raise UnauthorizedError()
             if principal.must_change_password and not allow_pending_password_change:
                 raise PasswordChangeRequiredError()

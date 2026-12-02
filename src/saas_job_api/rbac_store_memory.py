@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 
-from .identity import AdminPrincipal
+from .identity import AdminPrincipal, AdminRole
 from .rbac_store_base import RbacStoreBase
 
 
@@ -39,6 +39,13 @@ class MemoryRbacStore(RbacStoreBase):
             principal = self._find(principal_id)
             if principal is not None:
                 principal.is_active = is_active
+            return principal
+
+    async def set_role(self, principal_id: str, role: AdminRole) -> AdminPrincipal | None:
+        async with self._lock:
+            principal = self._find(principal_id)
+            if principal is not None:
+                principal.role = role
             return principal
 
     async def set_password(

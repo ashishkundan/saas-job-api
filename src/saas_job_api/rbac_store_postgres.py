@@ -61,6 +61,13 @@ class PostgresRbacStore(RbacStoreBase):
             )
         return self._row_to_principal(row) if row is not None else None
 
+    async def set_role(self, principal_id: str, role: AdminRole) -> AdminPrincipal | None:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE admin_principals SET role = $2 WHERE principal_id = $1 RETURNING *", principal_id, role.value
+            )
+        return self._row_to_principal(row) if row is not None else None
+
     async def set_password(
         self, principal_id: str, password_hash: str, *, must_change_password: bool
     ) -> AdminPrincipal | None:
