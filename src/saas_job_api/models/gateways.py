@@ -57,3 +57,20 @@ class GatewayResponse(BaseModel):
 class GatewayCreatedResponse(GatewayResponse):
     # Shown exactly once; only its SHA-256 is stored.
     api_token: str = Field(alias="apiToken")
+
+
+class GatewayEnrolmentResponse(BaseModel):
+    """An enrolment file for `cv360-gateway install` / `re-enrol`. The
+    passphrase is shown once and must reach the customer separately from
+    the file; neither is stored."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    gateway_id: str = Field(alias="gatewayId")
+    file_name: str = Field(alias="fileName")
+    enrolment: dict  # the file's JSON content
+    passphrase: str
+    expires_at: str = Field(alias="expiresAt")  # the file must be used by then
+    registry_password_expires: str = Field(alias="registryPasswordExpires")  # re-enrol before this date
+    install_command: str = Field(alias="installCommand")
+    reenrol_command: str = Field(alias="reenrolCommand")

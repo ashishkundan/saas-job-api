@@ -40,7 +40,7 @@ async def authenticated_gateway(
         return gateway_id
     gateway_store = getattr(request.app.state, "gateway_store", None)
     if gateway_store is not None:
-        managed = await gateway_store.get_active_by_token_hash(hash_gateway_token(token))
+        managed = await gateway_store.authenticate(hash_gateway_token(token))
         if managed is not None:
             return managed.gateway_id
     raise UnauthorizedError()

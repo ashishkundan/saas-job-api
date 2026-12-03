@@ -32,6 +32,14 @@ class NotFoundError(Exception):
     """Referenced resource does not exist."""
 
 
+class NotConfiguredError(Exception):
+    """A feature this deployment hasn't been set up for (503)."""
+
+
+class UpstreamError(Exception):
+    """A service this API depends on refused or failed (502)."""
+
+
 def install_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def _on_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
@@ -61,6 +69,14 @@ def install_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(ConflictError)
     async def _on_conflict(_: Request, exc: ConflictError) -> JSONResponse:
         return JSONResponse(status_code=409, content={"error": "CONFLICT", "detail": str(exc)})
+
+    @app.exception_handler(NotConfiguredError)
+    async def _not_configured(request: Request, exc: NotConfiguredError) -> JSONResponse:
+        return JSONResponse(status_code=503, content={"error": "NOT_CONFIGURED", "detail": str(exc)})
+
+    @app.exception_handler(UpstreamError)
+    async def _upstream(request: Request, exc: UpstreamError) -> JSONResponse:
+        return JSONResponse(status_code=502, content={"error": "UPSTREAM_FAILED", "detail": str(exc)})
 
     @app.exception_handler(NotFoundError)
     async def _on_not_found(_: Request, exc: NotFoundError) -> JSONResponse:

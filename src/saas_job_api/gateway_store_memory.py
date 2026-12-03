@@ -28,12 +28,29 @@ class MemoryGatewayStore(GatewayStoreBase):
             found = self._gateways.get(gateway_id)
             return replace(found) if found else None
 
-    async def get_active_by_token_hash(self, token_hash: str) -> ManagedGateway | None:
+    async def authenticate(self, token_hash: str) -> ManagedGateway | None:
         async with self._lock:
             for gateway in self._gateways.values():
-                if gateway.is_active and gateway.token_hash == token_hash:
+                if not gateway.is_active:
+                    continue
+                if gateway.pending_token_hash == token_hash:
+                    gateway.token_hash = gateway.pending_token_hash
+                    gateway.token_issued_at = gateway.pending_token_issued_at
+                    gateway.pending_token_hash = None
+                    gateway.pending_token_issued_at = None
+                    return replace(gateway)
+                if gateway.token_hash == token_hash:
                     return replace(gateway)
             return None
+
+    async def set_pending_token(self, gateway_id: str, token_hash: str, *, now: datetime) -> ManagedGateway | None:
+        async with self._lock:
+            gateway = self._gateways.get(gateway_id)
+            if gateway is None or not gateway.is_active:
+                return None
+            gateway.pending_token_hash = token_hash
+            gateway.pending_token_issued_at = now
+            return replace(gateway)
 
     async def list_by_tenant(self, tenant_id: str) -> list[ManagedGateway]:
         async with self._lock:
@@ -48,6 +65,8 @@ class MemoryGatewayStore(GatewayStoreBase):
             if gateway.is_active:
                 gateway.is_active = False
                 gateway.token_hash = None
+                gateway.pending_token_hash = None
+                gateway.pending_token_issued_at = None
                 gateway.revoked_at = now
                 gateway.revoked_by = revoked_by
             return replace(gateway)
