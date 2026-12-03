@@ -80,7 +80,7 @@ async def test_deleting_a_target_deletes_its_schedules(app, client, clock) -> No
     assert len(left) == (1 if other.status_code == 200 else 0)
 
     events = [e for e in await app.state.audit_store.list_recent(tenant_id=TEST_TENANT_ID) if e.event_type == "TARGET_DELETED"]
-    assert events and events[0].detail == {"schedulesDeleted": 2}
+    assert events and events[0].detail == {"schedulesDeleted": 2, "jobsCancelled": 0}
 
 
 async def test_deleting_a_missing_target_touches_nothing(app, client) -> None:
