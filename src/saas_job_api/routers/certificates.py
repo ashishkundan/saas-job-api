@@ -1,9 +1,10 @@
 """A customer's certificate inventory, for the portal dashboard (step 9a).
 
 Anyone signed in to the customer (platform admin, customer admin, viewer)
-may read it. It's the *current* picture: each target's most recent scan
-result only, with a certificate found on several targets counted once
-(by fingerprint) and listed with every place it was found.
+may read it. It's the *current* picture: each existing target's most recent
+scan result only (a deleted target's results drop out), with a certificate
+found on several targets counted once (by fingerprint) and listed with
+every place it was found.
 
 Status: "expired" (valid_to has passed), "expiring" (within 30 days),
 "valid" (more than 30 days left).
@@ -111,8 +112,10 @@ def build_inventory(records: list[CertificateRecord], targets: dict[str, Target]
 
 
 async def _inventory(tenant_id: str, inventory: InventoryStoreBase, target_store: TargetStoreBase, now: datetime):
-    records = await inventory.current_by_tenant(tenant_id)
     targets = {t.target_id: t for t in await target_store.list_by_tenant(tenant_id)}
+    # A deleted target's last result is no longer the customer's inventory.
+    # (Records without a target, from before targets existed, are kept.)
+    records = [r for r in await inventory.current_by_tenant(tenant_id) if r.target_id is None or r.target_id in targets]
     return records, targets, build_inventory(records, targets, now)
 
 

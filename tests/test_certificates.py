@@ -139,3 +139,16 @@ async def test_records_of_another_customer_never_leak(app, client, viewer, clock
     now = clock.now()
     await scan(app, TEST_TARGET_ID, [cert("theirs", 50, now)], now, tenant_id="tenant-other")
     assert (await client.get(URL, headers=viewer)).json() == []
+
+
+async def test_a_deleted_targets_certificates_drop_out(app, client, viewer, clock, second_target) -> None:
+    now = clock.now()
+    await scan(app, TEST_TARGET_ID, [cert("stay", 50, now)], now)
+    await scan(app, second_target, [cert("gone", 50, now)], now)
+    assert (await client.get(f"{URL}/summary", headers=viewer)).json()["certificates"] == 2
+
+    await app.state.target_store.delete(TEST_TENANT_ID, second_target)
+    items = (await client.get(URL, headers=viewer)).json()
+    assert [i["fingerprint"] for i in items] == ["stay"]
+    summary = (await client.get(f"{URL}/summary", headers=viewer)).json()
+    assert summary["certificates"] == 1 and summary["targetsScanned"] == 1
