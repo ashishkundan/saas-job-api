@@ -25,8 +25,8 @@ jobs:
           --health-retries 5
 
     env:
-      # Plain postgresql:// scheme - matches Render's actual connectionString
-      # format (see render.yaml) and what db.py's asyncpg pool requires.
+      # Plain postgresql:// scheme - the database-url format the Azure
+      # deployment stores in Key Vault and what db.py's asyncpg pool requires.
       # alembic/env.py normalizes this to the +asyncpg scheme SQLAlchemy's
       # async engine needs; do not use a +asyncpg URL here, it would only
       # test a format production never actually sends.

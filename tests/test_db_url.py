@@ -1,4 +1,4 @@
-"""Database URL handling for Alembic (Render and Azure connection strings)
+"""Database URL handling for Alembic (plain and Azure connection strings)
 and the per-replica connection pool size."""
 
 from __future__ import annotations

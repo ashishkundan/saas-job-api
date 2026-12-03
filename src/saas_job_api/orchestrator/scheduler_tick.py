@@ -1,6 +1,6 @@
 """Periodic function turning due Schedules into JobRecords (Phase 2.5).
 
-Runs inside every render.yaml web instance (numInstances: 2) - there is no
+Runs inside every API replica (Azure Container Apps runs several) - there is no
 separate worker process for this. Safe against double-firing because
 ScheduleStoreBase.claim_due() does the actual claiming (SELECT ... FOR
 UPDATE SKIP LOCKED for the Postgres adapter, confirmed 2026-09-04): only

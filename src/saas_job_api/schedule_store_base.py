@@ -37,7 +37,7 @@ class ScheduleStoreBase(ABC):
         to now + interval_seconds and last_run_at to now as part of the
         same atomic operation - not a separate step. That's what actually
         prevents scheduler_tick.py from double-firing across the 2
-        render.yaml web instances (confirmed 2026-09-04: SELECT ... FOR
+        API replicas (confirmed 2026-09-04: SELECT ... FOR
         UPDATE SKIP LOCKED for the Postgres adapter): a schedule claimed by
         one caller is no longer due by the time any concurrent caller's
         claim could see it, rather than relying on a separate "claimed" flag

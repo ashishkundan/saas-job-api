@@ -154,7 +154,7 @@ async def test_claim_due_does_not_reclaim_a_schedule_it_just_advanced() -> None:
     """The core double-fire-prevention property: a second claim_due() call
     at the same `now` must not see the schedule this call already claimed
     and advanced past next_run_at - this is what makes it safe for both
-    render.yaml web instances to run the same tick loop concurrently."""
+    API replicas to run the same tick loop concurrently."""
     schedule_store, _target_store, _job_store = await _stores()
     await schedule_store.create(_schedule())
 

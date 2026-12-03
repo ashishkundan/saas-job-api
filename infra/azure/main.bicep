@@ -56,7 +56,7 @@ param maxReplicas int = 2
 
 @description('Browser origins allowed to call the API (CORS), comma-separated. Empty: none.')
 param corsAllowOrigins string = ''
-@description('Anchored regex of extra allowed browser origins (e.g. Netlify deploy previews). Empty: none.')
+@description('Anchored regex of extra allowed browser origins (e.g. the portal pull-request previews). Empty: none.')
 param corsAllowOriginRegex string = ''
 
 var names = {

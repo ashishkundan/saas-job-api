@@ -1,4 +1,4 @@
-// Production environment (replaces Render), in the CertVision360-DEV
+// Production environment, in the CertVision360-DEV
 // subscription under rg-cv360-*-prod. The API image comes from API_IMAGE (by digest):
 //   API_IMAGE=acrcv360dev.azurecr.io/saas-job-api@sha256:... \
 //     az deployment sub create -l australiaeast -f infra/azure/main.bicep -p infra/azure/prod.bicepparam

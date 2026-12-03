@@ -8,10 +8,10 @@ param location = 'australiaeast'
 param apiImage = readEnvironmentVariable('API_IMAGE', '')
 
 // Customer portal (Azure Static Web App swa-cv360-dev and its pull-request
-// previews; Netlify site silly-dolphin-7f6fe1 and its deploy previews; the
-// Vite dev server for local testing) may call the dev API from a browser.
-param corsAllowOrigins = 'https://happy-desert-0d3349800.3.azurestaticapps.net,https://silly-dolphin-7f6fe1.netlify.app,http://localhost:5173'
-param corsAllowOriginRegex = '^https://(deploy-preview-[0-9]+--silly-dolphin-7f6fe1\\.netlify\\.app|happy-desert-0d3349800-[0-9]+\\.eastasia\\.3\\.azurestaticapps\\.net)$'
+// previews; the Vite dev server for local testing) may call the dev API from
+// a browser.
+param corsAllowOrigins = 'https://happy-desert-0d3349800.3.azurestaticapps.net,http://localhost:5173'
+param corsAllowOriginRegex = '^https://happy-desert-0d3349800-[0-9]+\\.eastasia\\.3\\.azurestaticapps\\.net$'
 
 // Burstable Flexible Server capacity in australiaeast: B1ms refused since
 // 2026-11-18, B2ats_v2 on 2026-11-26 (CapacityNotAvailable). Until it is back,
