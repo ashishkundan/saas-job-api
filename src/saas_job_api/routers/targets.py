@@ -22,6 +22,7 @@ from ..models.tenancy import (
 )
 from ..plugin_store_base import PluginStoreBase
 from ..schedule_store_base import ScheduleStoreBase
+from ..store_base import JobStoreBase
 from ..target_store_base import TargetStoreBase
 from ..tenancy import Target, new_target_id, resolve_plugin_version
 from ..time_provider import Clock
@@ -41,6 +42,10 @@ def get_plugin_store(request: Request) -> PluginStoreBase:
 
 def get_schedule_store(request: Request) -> ScheduleStoreBase:
     return request.app.state.schedule_store
+
+
+def get_job_store(request: Request) -> JobStoreBase:
+    return request.app.state.store
 
 
 def get_audit_store(request: Request) -> AuditLogStoreBase:
@@ -205,15 +210,23 @@ async def delete_target(
     clock: Clock = Depends(get_clock),
     claims: TokenClaims = Depends(require_any_role(*_WRITE_ROLES)),
     schedule_store: ScheduleStoreBase = Depends(get_schedule_store),
+    job_store: JobStoreBase = Depends(get_job_store),
 ) -> dict[str, str | int]:
     """Deletes the target and its schedules (a schedule without its target
-    can never run)."""
+    can never run), and cancels its jobs still waiting for a gateway so a
+    gateway that comes back later never scans it. Jobs a gateway already
+    holds finish as before; their results no longer count."""
     require_tenant_access(claims, tenant_id)
     await store.delete(tenant_id, target_id)
     removed = await schedule_store.delete_for_target(tenant_id, target_id)
+    now = clock.now()
+    cancelled = await job_store.cancel_waiting_for_target(
+        tenant_id=tenant_id, target_id=target_id, failure_code="TARGET_DELETED",
+        reason=f"target deleted by {claims.subject}", now=now,
+    )
     await record_audit_event(
         audit_store, event_type="TARGET_DELETED", actor=claims.subject,
-        tenant_id=tenant_id, resource_type="target", resource_id=target_id, now=clock.now(),
-        detail={"schedulesDeleted": removed},
+        tenant_id=tenant_id, resource_type="target", resource_id=target_id, now=now,
+        detail={"schedulesDeleted": removed, "jobsCancelled": len(cancelled)},
     )
-    return {"status": "deleted", "targetId": target_id, "schedulesDeleted": removed}
+    return {"status": "deleted", "targetId": target_id, "schedulesDeleted": removed, "jobsCancelled": len(cancelled)}

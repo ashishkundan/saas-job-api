@@ -46,6 +46,13 @@ class JobStoreBase(ABC):
         pass
 
     @abstractmethod
+    async def cancel_waiting_for_target(
+        self, *, tenant_id: str, target_id: str, failure_code: str, reason: str, now: datetime
+    ) -> list[str]:
+        """Cancel this target's jobs that no gateway holds (AVAILABLE); jobs
+        already handed to a gateway are left to finish. Returns their ids."""
+
+    @abstractmethod
     async def set_fault(self, status_code: int, retry_after_seconds: float | None) -> None:
         """Inject a transient fault for the next poll (dev-only testing)."""
         pass
