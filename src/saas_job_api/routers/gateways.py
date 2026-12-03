@@ -16,6 +16,7 @@ are read-only here: they're still changed with the scripts.
 
 from __future__ import annotations
 
+import logging
 import secrets
 from datetime import datetime
 
@@ -38,6 +39,7 @@ from ..tenant_store_base import TenantStoreBase
 from ..time_provider import Clock
 
 router = APIRouter(prefix="/admin/v1/tenants/{tenant_id}/gateways", tags=["gateways"])
+logger = logging.getLogger(__name__)
 
 
 def get_gateway_store(request: Request) -> GatewayStoreBase:
@@ -272,6 +274,8 @@ async def issue_enrolment(
     try:
         registry = await issuer.issue(tenant_id)
     except RegistryCredentialError as exc:
+        # Azure's reason (no secrets in it), so operators can see why.
+        logger.warning("gateway enrolment for %s/%s: registry login failed: %s", tenant_id, gateway_id, exc)
         raise UpstreamError(f"couldn't issue the registry login: {exc}") from exc
 
     api_token = secrets.token_urlsafe(32)
