@@ -55,6 +55,18 @@ class Settings(BaseSettings):
     bootstrap_admin_username: str | None = None
     bootstrap_admin_password: str | None = None
 
+    # Step 8b: gateway enrolment files issued from the portal. Unset
+    # acr_registry_id -> the enrolment endpoint answers 503 (not configured).
+    # public_base_url: the https URL gateways use for this API (unset ->
+    # taken from the request's host).
+    public_base_url: str = ""
+    plugin_registry: str = ""  # e.g. acrcv360dev.azurecr.io/cde-plugins
+    acr_registry_id: str = ""  # ARM id of the registry holding the plugins
+    acr_scope_map: str = "cde-plugins-pull"
+    acr_token_valid_days: int = 90
+    managed_identity_client_id: str = ""  # user-assigned identity the API runs as
+    enrolment_trusted_root_path: str = ""  # unset -> the TUF root packaged with the API
+
     # Phase 1.4: GatewayStatus derivation thresholds (settings, not
     # hard-coded, per the doc's explicit guidance). Assumes a ~60s Gateway
     # heartbeat interval by default: one missed beat -> DEGRADED, five

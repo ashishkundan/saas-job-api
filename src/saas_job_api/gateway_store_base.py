@@ -34,6 +34,9 @@ class ManagedGateway:
     is_active: bool = True
     revoked_at: datetime | None = None
     revoked_by: str | None = None
+    # Issued in an enrolment file; becomes the token on its first use.
+    pending_token_hash: str | None = None
+    pending_token_issued_at: datetime | None = None
 
 
 class GatewayStoreBase(ABC):
@@ -46,8 +49,15 @@ class GatewayStoreBase(ABC):
         """One gateway by id, active or revoked."""
 
     @abstractmethod
-    async def get_active_by_token_hash(self, token_hash: str) -> ManagedGateway | None:
-        """The active gateway holding this token, if any (gateway sign-in)."""
+    async def authenticate(self, token_hash: str) -> ManagedGateway | None:
+        """Gateway sign-in: the active gateway whose current or pending token
+        this is. A pending token used for the first time becomes the current
+        one and the old token stops working."""
+
+    @abstractmethod
+    async def set_pending_token(self, gateway_id: str, token_hash: str, *, now: datetime) -> ManagedGateway | None:
+        """Store a newly issued token as pending (replacing any earlier pending
+        one). None if the gateway doesn't exist or is revoked."""
 
     @abstractmethod
     async def list_by_tenant(self, tenant_id: str) -> list[ManagedGateway]:

@@ -31,6 +31,7 @@ from .inventory_store_memory import MemoryInventoryStore
 from .inventory_store_postgres import PostgresInventoryStore
 from .orchestrator.scheduler_tick import start_scheduler_loop
 from .passwords import hash_password
+from .registry_credentials import AzureAcrTokenIssuer
 from .rbac_store_memory import MemoryRbacStore
 from .rbac_store_postgres import PostgresRbacStore
 from .registration_store_memory import MemoryRegistrationStore
@@ -143,6 +144,16 @@ def create_app(*, settings: Settings | None = None, clock: Clock | None = None) 
             app.state.gateway_operational_config_store = MemoryGatewayOperationalConfigStore()
             app.state.gateway_store = MemoryGatewayStore()
 
+        app.state.registry_issuer = (
+            AzureAcrTokenIssuer(
+                registry_id=cfg.acr_registry_id,
+                scope_map=cfg.acr_scope_map,
+                client_id=cfg.managed_identity_client_id or None,
+                valid_days=cfg.acr_token_valid_days,
+            )
+            if cfg.acr_registry_id
+            else None
+        )
         app.state.ca = _build_certificate_authority(cfg)
         await _bootstrap_admin_principal(app.state.rbac_store, cfg)
 
