@@ -10,7 +10,7 @@ from typing import Any
 import asyncpg
 from asyncpg import Pool
 
-from .domain import JobRecord, JobState
+from .domain import JobHistoryEntry, JobRecord, JobState, history_entry
 from .errors import ConflictError, NotFoundError
 from .store_base import JobStoreBase
 from .time_provider import Clock, RealClock
@@ -63,6 +63,22 @@ class PostgresJobStore(JobStoreBase):
         async with self.pool.acquire() as conn:
             rows = await conn.fetch("SELECT * FROM jobs ORDER BY created_at DESC")
         return [self._row_to_record(row) for row in rows]
+
+    async def list_history(
+        self, *, tenant_id: str, target_id: str | None = None, limit: int = 50
+    ) -> list[JobHistoryEntry]:
+        # Served by ix_jobs_tenant_created (migration 020). updated_at of a
+        # finished job is when it finished: terminal rows are never updated again.
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT * FROM jobs WHERE tenant_id = $1 AND ($2::text IS NULL OR target_id = $2) "
+                "ORDER BY created_at DESC, job_id DESC LIMIT $3",
+                tenant_id, target_id, limit,
+            )
+        return [
+            history_entry(self._row_to_record(row), requested_at=row["created_at"], finished_at=row["updated_at"])
+            for row in rows
+        ]
 
     async def get(self, job_id: str) -> JobRecord | None:
         async with self.pool.acquire() as conn:

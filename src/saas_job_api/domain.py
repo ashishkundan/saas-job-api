@@ -33,6 +33,50 @@ class JobState(StrEnum):
 TERMINAL_JOB_STATES = frozenset({JobState.COMPLETED, JobState.FAILED, JobState.CANCELLED})
 
 
+@dataclass(frozen=True, slots=True)
+class JobHistoryEntry:
+    """One scan as the portal's scan history shows it (read-only view of a
+    job row; no receipts, tokens or payload beyond what is listed here)."""
+
+    job_id: str
+    tenant_id: str
+    target_id: str | None
+    job_type: str
+    state: JobState
+    requested_at: datetime
+    # When the job reached COMPLETED/FAILED/CANCELLED; None while unfinished.
+    finished_at: datetime | None
+    # Set when a schedule created the job; None for "Scan now".
+    schedule_id: str | None
+    plugin_version: str | None
+    delivery_attempts: int
+    gateway_id: str | None
+    failure_code: str | None
+    failure_reason: str | None
+    plugin_error_code: str | None
+
+
+def history_entry(job: JobRecord, *, requested_at: datetime, finished_at: datetime | None) -> JobHistoryEntry:
+    payload = job.payload or {}
+    terminal = job.state in TERMINAL_JOB_STATES
+    return JobHistoryEntry(
+        job_id=job.job_id,
+        tenant_id=job.tenant_id or "",
+        target_id=job.target_id,
+        job_type=job.job_type,
+        state=job.state,
+        requested_at=requested_at,
+        finished_at=finished_at if terminal else None,
+        schedule_id=payload.get("scheduleId") if isinstance(payload.get("scheduleId"), str) else None,
+        plugin_version=payload.get("pluginVersion") if isinstance(payload.get("pluginVersion"), str) else None,
+        delivery_attempts=job.delivery_attempts,
+        gateway_id=job.ack_gateway_id,
+        failure_code=job.failure_code,
+        failure_reason=job.failure_reason,
+        plugin_error_code=job.plugin_error_code,
+    )
+
+
 @dataclass
 class JobRecord:
     job_id: str

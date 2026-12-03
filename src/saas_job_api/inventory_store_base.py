@@ -39,6 +39,12 @@ class InventoryStoreBase(ABC):
         once per target."""
 
     @abstractmethod
+    async def result_counts(self, job_ids: list[str]) -> dict[str, int]:
+        """For each job that has a recorded result, how many records that
+        result held (the largest, if several attempts reported). Jobs with no
+        result are absent."""
+
+    @abstractmethod
     async def list_by_tenant(self, tenant_id: str, *, limit: int) -> list[CertificateRecord]:
         """Certificate inventory for one tenant - the cross-tenant
         isolation boundary later exit criteria check against."""

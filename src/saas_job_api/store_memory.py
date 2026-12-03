@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-from .domain import TERMINAL_JOB_STATES, JobRecord, JobState
+from .domain import TERMINAL_JOB_STATES, JobHistoryEntry, JobRecord, JobState, history_entry
 from .errors import ConflictError, NotFoundError
 from .store_base import JobStoreBase
 from .time_provider import Clock, RealClock
@@ -30,6 +30,8 @@ class MemoryJobStore(JobStoreBase):
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _pending_fault: PendingFault | None = None
     _interrupted_attempts: set[tuple[str, str, str]] = field(default_factory=set)
+    # job_id -> when it reached COMPLETED (the Postgres store uses updated_at).
+    _completed_at: dict[str, datetime] = field(default_factory=dict)
 
     async def seed(self, record: JobRecord) -> JobRecord:
         async with self._lock:
@@ -42,11 +44,30 @@ class MemoryJobStore(JobStoreBase):
         async with self._lock:
             self._jobs.clear()
             self._interrupted_attempts.clear()
+            self._completed_at.clear()
             self._pending_fault = None
 
     async def list_all(self) -> list[JobRecord]:
         async with self._lock:
             return list(self._jobs.values())
+
+    async def list_history(
+        self, *, tenant_id: str, target_id: str | None = None, limit: int = 50
+    ) -> list[JobHistoryEntry]:
+        async with self._lock:
+            jobs = [
+                j for j in self._jobs.values()
+                if j.tenant_id == tenant_id and (target_id is None or j.target_id == target_id)
+            ]
+            jobs.sort(key=lambda j: (j.scheduled_at, j.job_id), reverse=True)
+            return [
+                history_entry(
+                    j,
+                    requested_at=j.scheduled_at,
+                    finished_at=self._completed_at.get(j.job_id) if j.state == JobState.COMPLETED else j.failed_at,
+                )
+                for j in jobs[:limit]
+            ]
 
     async def get(self, job_id: str) -> JobRecord | None:
         async with self._lock:
@@ -209,6 +230,7 @@ class MemoryJobStore(JobStoreBase):
             if job.ack_gateway_id != gateway_id:
                 raise ConflictError("gateway/job binding mismatch")
             job.state = JobState.COMPLETED
+            self._completed_at[job_id] = now
             return job
 
     async def mark_failed(
