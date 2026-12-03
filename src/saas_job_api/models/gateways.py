@@ -1,0 +1,59 @@
+"""Request/response models for portal-managed gateways (step 8a)."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+# gateways.gateway_id is VARCHAR(100); 64 keeps ids readable in logs and on
+# the gateway VM. Lower case so ids can't differ only by case.
+GATEWAY_ID_PATTERN = r"^[a-z0-9][a-z0-9_.-]{2,63}$"
+GATEWAY_NAME_MAX = 200
+
+
+class GatewayCreateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    # Optional: the service picks gw-<8 hex> when omitted.
+    gateway_id: str | None = Field(default=None, alias="gatewayId", pattern=GATEWAY_ID_PATTERN)
+    name: str
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("name must not be blank")
+        if len(value) > GATEWAY_NAME_MAX:
+            raise ValueError(f"name must be at most {GATEWAY_NAME_MAX} characters")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            raise ValueError("name must not contain control characters")
+        return value
+
+
+GatewayHealth = Literal["HEALTHY", "DEGRADED", "UNREACHABLE", "FAILED", "NEVER_SEEN"]
+
+
+class GatewayResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    gateway_id: str = Field(alias="gatewayId")
+    name: str
+    tenant_id: str = Field(alias="tenantId")
+    # "portal": created here, token in the database. "script": set up with
+    # issue-enrolment.sh / add-gateway.sh (Key Vault); shown read-only.
+    managed_by: Literal["portal", "script"] = Field(alias="managedBy")
+    is_active: bool = Field(alias="isActive")
+    created_at: datetime | None = Field(default=None, alias="createdAt")
+    token_issued_at: datetime | None = Field(default=None, alias="tokenIssuedAt")
+    revoked_at: datetime | None = Field(default=None, alias="revokedAt")
+    status: GatewayHealth
+    last_heartbeat_at: datetime | None = Field(default=None, alias="lastHeartbeatAt")
+    gateway_version: str | None = Field(default=None, alias="gatewayVersion")
+
+
+class GatewayCreatedResponse(GatewayResponse):
+    # Shown exactly once; only its SHA-256 is stored.
+    api_token: str = Field(alias="apiToken")

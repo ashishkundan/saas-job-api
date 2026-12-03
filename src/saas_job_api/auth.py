@@ -15,6 +15,7 @@ from fastapi import Depends, Header, Request
 
 from .config import Settings, settings as default_settings
 from .errors import ForbiddenError, PasswordChangeRequiredError, UnauthorizedError
+from .gateway_store_base import hash_gateway_token
 from .identity import AdminRole
 from .jwt_tokens import InvalidTokenError, TokenClaims, verify_token
 
@@ -30,29 +31,48 @@ async def authenticated_gateway(
     if not authorization or not authorization.startswith("Bearer "):
         raise UnauthorizedError()
     token = authorization.removeprefix("Bearer ").strip()
-    gateway_id = get_settings(request).gateway_tokens.get(token)
-    if gateway_id is None:
+    if not token:
         raise UnauthorizedError()
-    return gateway_id
+    # Script-managed gateways (Key Vault-backed settings) first, then
+    # gateways set up through the portal (database, hashed token).
+    gateway_id = get_settings(request).gateway_tokens.get(token)
+    if gateway_id is not None:
+        return gateway_id
+    gateway_store = getattr(request.app.state, "gateway_store", None)
+    if gateway_store is not None:
+        managed = await gateway_store.get_active_by_token_hash(hash_gateway_token(token))
+        if managed is not None:
+            return managed.gateway_id
+    raise UnauthorizedError()
 
 
 async def resolve_gateway_tenant(request: Request, gateway_id: str) -> str:
     """Return the one tenant this gateway may claim jobs for.
 
     Sources: the registered GatewayIdentity.tenant_id (mTLS-registered
-    gateways) and the SAAS_JOB_API_GATEWAY_TENANTS_JSON map (bearer-token
-    gateways). If both are present they must agree. A gateway with no
-    tenant is refused (403) rather than served unscoped work."""
+    gateways), the SAAS_JOB_API_GATEWAY_TENANTS_JSON map (script-managed
+    bearer-token gateways) and the gateways table (portal-managed). Every
+    source that knows the gateway must agree. A gateway with no tenant is
+    refused (403) rather than served unscoped work."""
     configured = get_settings(request).gateway_tenants.get(gateway_id)
+    managed: str | None = None
+    gateway_store = getattr(request.app.state, "gateway_store", None)
+    if gateway_store is not None:
+        gateway = await gateway_store.get(gateway_id)
+        if gateway is not None:
+            if not gateway.is_active:
+                raise ForbiddenError()
+            managed = gateway.tenant_id
     registered: str | None = None
     registration_store = getattr(request.app.state, "registration_store", None)
     if registration_store is not None:
         identity = await registration_store.get_gateway_identity(gateway_id)
         if identity is not None:
             registered = identity.tenant_id
-    if configured and registered and configured != registered:
+    known = {t for t in (configured, registered, managed) if t}
+    if len(known) > 1:
         raise ForbiddenError()
-    tenant_id = registered or configured
+    tenant_id = registered or configured or managed
     if not tenant_id:
         raise ForbiddenError()
     return tenant_id
