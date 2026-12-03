@@ -1,0 +1,141 @@
+"""Certificate inventory for the portal dashboard (step 9a)."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import httpx
+import pytest
+
+from saas_job_api.identity import AdminPrincipal, AdminRole
+from saas_job_api.passwords import hash_password
+from saas_job_api.tenancy import Target
+
+from conftest import TEST_TARGET_ID, TEST_TENANT_ID
+
+URL = f"/admin/v1/tenants/{TEST_TENANT_ID}/certificates"
+
+
+def cert(fp: str, days: float, now: datetime, subject: str | None = None) -> dict:
+    return {
+        "subject": subject or f"CN={fp}.example.test",
+        "issuer": "CN=Test CA",
+        "serialNumber": f"serial-{fp}",
+        # Parsed datetimes, as routers/results.py passes them (model_dump).
+        "validFrom": now - timedelta(days=100),
+        "validTo": now + timedelta(days=days),
+        "fingerprint": fp,
+    }
+
+
+async def scan(app, target_id: str | None, certs: list[dict], at: datetime, tenant_id: str = TEST_TENANT_ID) -> None:
+    await app.state.inventory_store.submit_result(
+        job_id=f"job-{uuid.uuid4().hex[:8]}",
+        attempt_token=uuid.uuid4().hex,
+        tenant_id=tenant_id,
+        target_id=target_id,
+        plugin_id="tls-scanner",
+        plugin_version="1.0.0",
+        certificates=certs,
+        received_at=at,
+    )
+
+
+async def login(app, client, name: str, role: AdminRole, tenant_id: str | None) -> dict[str, str]:
+    await app.state.rbac_store.create_principal(
+        AdminPrincipal(
+            principal_id=str(uuid.uuid4()), username=name, password_hash=hash_password("pw-" + name),
+            role=role, created_at=datetime.now(timezone.utc), tenant_id=tenant_id,
+        )
+    )
+    resp = await client.post("/admin/v1/login", json={"username": name, "password": "pw-" + name})
+    return {"Authorization": f"Bearer {resp.json()['accessToken']}"}
+
+
+@pytest.fixture
+async def viewer(app, client) -> dict[str, str]:
+    return await login(app, client, "viewer", AdminRole.TENANT_VIEWER, TEST_TENANT_ID)
+
+
+@pytest.fixture
+async def second_target(app, clock) -> str:
+    await app.state.target_store.create(
+        Target(
+            target_id="target-two", tenant_id=TEST_TENANT_ID, name="Web 2", host="web2.example.test",
+            port=8443, plugin_ref="tls-scanner", plugin_version=None, created_at=clock.now(),
+        )
+    )
+    return "target-two"
+
+
+async def test_empty_inventory(client, viewer) -> None:
+    summary = (await client.get(f"{URL}/summary", headers=viewer)).json()
+    assert summary["certificates"] == 0 and summary["lastScanAt"] is None and summary["nextExpiryAt"] is None
+    assert summary["targetsTotal"] == 1 and summary["targetsScanned"] == 0
+    assert (await client.get(URL, headers=viewer)).json() == []
+
+
+async def test_only_each_targets_latest_scan_counts(app, client, viewer, clock, second_target) -> None:
+    now = clock.now()
+    # An old scan of target 1 found "gone"; the newer one doesn't: it's no longer current.
+    await scan(app, TEST_TARGET_ID, [cert("gone", 200, now), cert("keep", 200, now)], now - timedelta(days=2))
+    await scan(app, TEST_TARGET_ID, [cert("keep", 200, now), cert("soon", 5, now)], now - timedelta(days=1))
+    # Target 2's only scan: the same "keep" cert (shared) plus an expired one.
+    await scan(app, second_target, [cert("keep", 200, now), cert("old", -3, now)], now - timedelta(hours=1))
+
+    items = (await client.get(URL, headers=viewer)).json()
+    by_fp = {i["fingerprint"]: i for i in items}
+    assert set(by_fp) == {"keep", "soon", "old"}
+    assert [i["fingerprint"] for i in items] == ["old", "soon", "keep"]  # soonest expiry first
+    assert {loc["targetId"] for loc in by_fp["keep"]["locations"]} == {TEST_TARGET_ID, second_target}
+    two = next(loc for loc in by_fp["keep"]["locations"] if loc["targetId"] == second_target)
+    assert (two["name"], two["host"], two["port"]) == ("Web 2", "web2.example.test", 8443)
+    assert by_fp["old"]["status"] == "expired" and by_fp["old"]["daysLeft"] < 0
+    assert by_fp["soon"]["status"] == "expiring" and by_fp["soon"]["daysLeft"] == 5
+    assert by_fp["keep"]["status"] == "valid"
+
+    summary = (await client.get(f"{URL}/summary", headers=viewer)).json()
+    assert summary["certificates"] == 3
+    assert summary["expired"] == 1
+    assert summary["expiringIn7Days"] == 1 and summary["expiringIn30Days"] == 1
+    assert summary["valid"] == 1
+    assert summary["targetsScanned"] == 2 and summary["targetsTotal"] == 2
+    assert summary["lastScanAt"].startswith((now - timedelta(hours=1)).isoformat()[:16])
+    assert summary["nextExpiryAt"].startswith((now + timedelta(days=5)).isoformat()[:16])
+
+
+async def test_status_filter_and_limit(app, client, viewer, clock) -> None:
+    now = clock.now()
+    await scan(app, TEST_TARGET_ID, [cert("a", -1, now), cert("b", 10, now), cert("c", 20, now), cert("d", 90, now)], now)
+    expiring = (await client.get(URL, params={"status": "expiring"}, headers=viewer)).json()
+    assert [i["fingerprint"] for i in expiring] == ["b", "c"]
+    assert len((await client.get(URL, params={"limit": 2}, headers=viewer)).json()) == 2
+    assert (await client.get(URL, params={"status": "bogus"}, headers=viewer)).status_code in (400, 422)
+    assert (await client.get(URL, params={"limit": 0}, headers=viewer)).status_code in (400, 422)
+
+
+async def test_fingerprint_case_does_not_split_a_certificate(app, client, viewer, clock, second_target) -> None:
+    now = clock.now()
+    await scan(app, TEST_TARGET_ID, [cert("ABCDEF", 50, now)], now)
+    await scan(app, second_target, [cert("abcdef", 50, now)], now)
+    assert len((await client.get(URL, headers=viewer)).json()) == 1
+
+
+async def test_other_customers_and_unknown_customers(app, client, clock) -> None:
+    now = clock.now()
+    await scan(app, TEST_TARGET_ID, [cert("mine", 50, now)], now)
+    other = await login(app, client, "other", AdminRole.TENANT_ADMIN, "tenant-other")
+    assert (await client.get(URL, headers=other)).status_code == 403
+    assert (await client.get(f"{URL}/summary", headers=other)).status_code == 403
+
+    platform = await login(app, client, "plat", AdminRole.PLATFORM_ADMIN, None)
+    assert (await client.get(URL, headers=platform)).status_code == 200
+    assert (await client.get("/admin/v1/tenants/nope/certificates", headers=platform)).status_code == 404
+    assert (await client.get(URL)).status_code == 401
+
+
+async def test_records_of_another_customer_never_leak(app, client, viewer, clock) -> None:
+    now = clock.now()
+    await scan(app, TEST_TARGET_ID, [cert("theirs", 50, now)], now, tenant_id="tenant-other")
+    assert (await client.get(URL, headers=viewer)).json() == []

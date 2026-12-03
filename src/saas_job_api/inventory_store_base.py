@@ -32,6 +32,13 @@ class InventoryStoreBase(ABC):
         Gateway's plugin container output already validates it)."""
 
     @abstractmethod
+    async def current_by_tenant(self, tenant_id: str) -> list[CertificateRecord]:
+        """The customer's current inventory: for each target, the records of
+        its most recent result only (every scan re-records what it finds, so
+        older results are history). A certificate on several targets appears
+        once per target."""
+
+    @abstractmethod
     async def list_by_tenant(self, tenant_id: str, *, limit: int) -> list[CertificateRecord]:
         """Certificate inventory for one tenant - the cross-tenant
         isolation boundary later exit criteria check against."""
