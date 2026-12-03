@@ -1,0 +1,161 @@
+"""A customer's certificate inventory, for the portal dashboard (step 9a).
+
+Anyone signed in to the customer (platform admin, customer admin, viewer)
+may read it. It's the *current* picture: each target's most recent scan
+result only, with a certificate found on several targets counted once
+(by fingerprint) and listed with every place it was found.
+
+Status: "expired" (valid_to has passed), "expiring" (within 30 days),
+"valid" (more than 30 days left).
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+from fastapi import APIRouter, Depends, Query, Request
+
+from ..auth import authenticated_admin_principal, require_tenant_access
+from ..errors import NotFoundError
+from ..inventory import CertificateRecord
+from ..inventory_store_base import InventoryStoreBase
+from ..jwt_tokens import TokenClaims
+from ..models.certificates import CertificateItem, CertificateLocation, CertificateStatus, CertificateSummary
+from ..target_store_base import TargetStoreBase
+from ..tenancy import Target
+from ..tenant_store_base import TenantStoreBase
+from ..time_provider import Clock
+
+router = APIRouter(prefix="/admin/v1/tenants/{tenant_id}/certificates", tags=["certificates"])
+
+EXPIRING_DAYS = 30
+SOON_DAYS = 7
+LIST_MAX = 2000
+
+
+def get_inventory_store(request: Request) -> InventoryStoreBase:
+    return request.app.state.inventory_store
+
+
+def get_target_store(request: Request) -> TargetStoreBase:
+    return request.app.state.target_store
+
+
+def get_tenant_store(request: Request) -> TenantStoreBase:
+    return request.app.state.tenant_store
+
+
+def get_clock(request: Request) -> Clock:
+    return request.app.state.clock
+
+
+async def _require_tenant(tenant_store: TenantStoreBase, claims: TokenClaims, tenant_id: str) -> None:
+    require_tenant_access(claims, tenant_id)
+    if await tenant_store.get(tenant_id) is None:
+        raise NotFoundError(f"tenant not found: {tenant_id}")
+
+
+def _status(valid_to: datetime, now: datetime) -> CertificateStatus:
+    if valid_to <= now:
+        return "expired"
+    if valid_to <= now + timedelta(days=EXPIRING_DAYS):
+        return "expiring"
+    return "valid"
+
+
+def _days_left(valid_to: datetime, now: datetime) -> int:
+    return (valid_to - now) // timedelta(days=1)
+
+
+def build_inventory(records: list[CertificateRecord], targets: dict[str, Target], now: datetime) -> list[CertificateItem]:
+    """One item per certificate (fingerprint), with every target it's on;
+    soonest expiry first."""
+    by_fingerprint: dict[str, list[CertificateRecord]] = {}
+    for record in records:
+        by_fingerprint.setdefault(record.fingerprint.lower(), []).append(record)
+
+    items: list[CertificateItem] = []
+    for group in by_fingerprint.values():
+        newest = max(group, key=lambda r: r.received_at)
+        seen: set[str | None] = set()
+        locations: list[CertificateLocation] = []
+        for record in sorted(group, key=lambda r: (r.target_id or "")):
+            if record.target_id in seen:
+                continue
+            seen.add(record.target_id)
+            target = targets.get(record.target_id or "")
+            locations.append(
+                CertificateLocation(
+                    targetId=record.target_id,
+                    name=target.name if target else None,
+                    host=target.host if target else None,
+                    port=target.port if target else None,
+                )
+            )
+        items.append(
+            CertificateItem(
+                fingerprint=newest.fingerprint,
+                subject=newest.subject,
+                issuer=newest.issuer,
+                serialNumber=newest.serial_number,
+                validFrom=newest.valid_from,
+                validTo=newest.valid_to,
+                daysLeft=_days_left(newest.valid_to, now),
+                status=_status(newest.valid_to, now),
+                locations=locations,
+                lastSeenAt=newest.received_at,
+            )
+        )
+    items.sort(key=lambda i: (i.valid_to, i.subject))
+    return items
+
+
+async def _inventory(tenant_id: str, inventory: InventoryStoreBase, target_store: TargetStoreBase, now: datetime):
+    records = await inventory.current_by_tenant(tenant_id)
+    targets = {t.target_id: t for t in await target_store.list_by_tenant(tenant_id)}
+    return records, targets, build_inventory(records, targets, now)
+
+
+@router.get("/summary", response_model=CertificateSummary)
+async def certificate_summary(
+    tenant_id: str,
+    inventory: InventoryStoreBase = Depends(get_inventory_store),
+    target_store: TargetStoreBase = Depends(get_target_store),
+    tenant_store: TenantStoreBase = Depends(get_tenant_store),
+    clock: Clock = Depends(get_clock),
+    claims: TokenClaims = Depends(authenticated_admin_principal),
+) -> CertificateSummary:
+    await _require_tenant(tenant_store, claims, tenant_id)
+    now = clock.now()
+    records, targets, items = await _inventory(tenant_id, inventory, target_store, now)
+    upcoming = [i.valid_to for i in items if i.status != "expired"]
+    return CertificateSummary(
+        tenantId=tenant_id,
+        certificates=len(items),
+        expired=sum(1 for i in items if i.status == "expired"),
+        expiringIn7Days=sum(1 for i in items if i.status == "expiring" and i.days_left < SOON_DAYS),
+        expiringIn30Days=sum(1 for i in items if i.status == "expiring"),
+        valid=sum(1 for i in items if i.status == "valid"),
+        targetsScanned=len({r.target_id for r in records}),
+        targetsTotal=len(targets),
+        lastScanAt=max((r.received_at for r in records), default=None),
+        nextExpiryAt=min(upcoming, default=None),
+    )
+
+
+@router.get("", response_model=list[CertificateItem])
+async def list_certificates(
+    tenant_id: str,
+    status: CertificateStatus | None = Query(default=None),
+    limit: int = Query(default=500, ge=1, le=LIST_MAX),
+    inventory: InventoryStoreBase = Depends(get_inventory_store),
+    target_store: TargetStoreBase = Depends(get_target_store),
+    tenant_store: TenantStoreBase = Depends(get_tenant_store),
+    clock: Clock = Depends(get_clock),
+    claims: TokenClaims = Depends(authenticated_admin_principal),
+) -> list[CertificateItem]:
+    await _require_tenant(tenant_store, claims, tenant_id)
+    _, _, items = await _inventory(tenant_id, inventory, target_store, clock.now())
+    if status is not None:
+        items = [i for i in items if i.status == status]
+    return items[:limit]

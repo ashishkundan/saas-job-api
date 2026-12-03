@@ -110,6 +110,22 @@ class PostgresInventoryStore(InventoryStoreBase):
 
         return SubmitResultOutcome(accepted=True, dedupe=False, record_count=len(records), records=tuple(records))
 
+    async def current_by_tenant(self, tenant_id: str) -> list[CertificateRecord]:
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "WITH latest AS ("
+                "  SELECT DISTINCT ON (target_id) target_id, job_id, attempt_token"
+                "  FROM certificate_records WHERE tenant_id = $1"
+                "  ORDER BY target_id, received_at DESC, job_id DESC, attempt_token DESC"
+                ") "
+                "SELECT r.* FROM certificate_records r JOIN latest l "
+                "ON r.target_id IS NOT DISTINCT FROM l.target_id AND r.job_id = l.job_id "
+                "AND r.attempt_token = l.attempt_token "
+                "WHERE r.tenant_id = $1",
+                tenant_id,
+            )
+        return [self._row_to_record(row) for row in rows]
+
     async def list_by_tenant(self, tenant_id: str, *, limit: int) -> list[CertificateRecord]:
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(

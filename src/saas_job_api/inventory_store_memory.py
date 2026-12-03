@@ -62,6 +62,16 @@ class MemoryInventoryStore(InventoryStoreBase):
             self._markers[key] = len(records)
             return SubmitResultOutcome(accepted=True, dedupe=False, record_count=len(records), records=tuple(records))
 
+    async def current_by_tenant(self, tenant_id: str) -> list[CertificateRecord]:
+        async with self._lock:
+            mine = [r for r in self._records.values() if r.tenant_id == tenant_id]
+        latest: dict[str | None, tuple] = {}
+        for r in mine:
+            key = (r.received_at, r.job_id, r.attempt_token)
+            if r.target_id not in latest or key > latest[r.target_id]:
+                latest[r.target_id] = key
+        return [r for r in mine if (r.received_at, r.job_id, r.attempt_token) == latest[r.target_id]]
+
     async def list_by_tenant(self, tenant_id: str, *, limit: int) -> list[CertificateRecord]:
         async with self._lock:
             matches = [r for r in self._records.values() if r.tenant_id == tenant_id]
