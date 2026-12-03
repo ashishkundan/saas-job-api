@@ -3,15 +3,17 @@
 A customer is a tenant; its users are admin principals scoped to that
 tenant. Rules:
 
-- platform_admin manages any tenant's users and may create customer admins
-  (tenant_admin) or viewers (tenant_viewer).
+- platform_admin manages any tenant's users: create admins (tenant_admin)
+  or viewers (tenant_viewer), enable/disable, change role, reset password.
 - tenant_admin manages only their own tenant's users, and only viewers:
-  they can create viewers and enable/disable viewers, but not create,
-  disable or re-enable admins (themselves included).
+  create, enable/disable and reset the password of viewers. They can't touch
+  admins (themselves included) or change anyone's role.
 - tenant_viewer can't manage users.
 
-New accounts get a temporary password and must change it at first sign-in
-(POST /admin/v1/me/password, the only call such a token may make).
+New accounts, and accounts whose password an admin reset, get a temporary
+password that must be changed at the next sign-in (POST /admin/v1/me/password,
+the only call such a token may make). A role change ends the user's current
+session (auth re-checks the token's role against the stored one).
 """
 
 from __future__ import annotations
@@ -30,7 +32,13 @@ from ..auth import (
 from ..errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError, UnauthorizedError
 from ..identity import AdminPrincipal, AdminRole
 from ..jwt_tokens import TokenClaims
-from ..models.users import PasswordChangeRequest, UserCreateRequest, UserResponse, UserUpdateRequest
+from ..models.users import (
+    PasswordChangeRequest,
+    PasswordResetRequest,
+    UserCreateRequest,
+    UserResponse,
+    UserUpdateRequest,
+)
 from ..passwords import hash_password, verify_password
 from ..rbac_store_base import RbacStoreBase
 from ..tenant_store_base import TenantStoreBase
@@ -137,6 +145,66 @@ async def update_user(
     clock: Clock = Depends(get_clock),
     claims: TokenClaims = Depends(_MANAGERS),
 ) -> UserResponse:
+    target = await _managed_user(store, tenant_store, claims, tenant_id, user_id)
+    # Changing roles is a platform decision: a customer admin can't create
+    # admins, so they can't promote (or demote) anyone either.
+    if body.role is not None and claims.role != AdminRole.PLATFORM_ADMIN.value:
+        raise ForbiddenError()
+
+    # Read before updating: a store may hand back the same object it changes.
+    was_active, old_role = target.is_active, target.role
+    updated = target
+    if body.role is not None and AdminRole(body.role) != old_role:
+        updated = await store.set_role(user_id, AdminRole(body.role)) or _missing(user_id)
+        await record_audit_event(
+            audit_store, event_type="USER_ROLE_CHANGED", actor=claims.subject, now=clock.now(),
+            tenant_id=tenant_id, resource_type="user", resource_id=user_id,
+            detail={"username": updated.username, "oldRole": old_role.value, "newRole": body.role},
+        )
+    if body.is_active is not None and body.is_active != was_active:
+        updated = await store.set_active(user_id, body.is_active) or _missing(user_id)
+        await record_audit_event(
+            audit_store, event_type="USER_ENABLED" if body.is_active else "USER_DISABLED",
+            actor=claims.subject, now=clock.now(), tenant_id=tenant_id,
+            resource_type="user", resource_id=user_id, detail={"username": updated.username},
+        )
+    return _to_response(updated)
+
+
+@router.post("/tenants/{tenant_id}/users/{user_id}/reset-password", response_model=UserResponse)
+async def reset_user_password(
+    tenant_id: str,
+    user_id: str,
+    body: PasswordResetRequest,
+    store: RbacStoreBase = Depends(get_rbac_store),
+    tenant_store: TenantStoreBase = Depends(get_tenant_store),
+    audit_store: AuditLogStoreBase = Depends(get_audit_store),
+    clock: Clock = Depends(get_clock),
+    claims: TokenClaims = Depends(_MANAGERS),
+) -> UserResponse:
+    """Forgotten password: the admin sets a new temporary one, which the user
+    must replace at their next sign-in. Any session they still have is
+    limited to changing the password from the next request on."""
+    await _managed_user(store, tenant_store, claims, tenant_id, user_id)
+    updated = await store.set_password(
+        user_id, hash_password(body.temporary_password), must_change_password=True
+    ) or _missing(user_id)
+    await record_audit_event(
+        audit_store, event_type="USER_PASSWORD_RESET", actor=claims.subject, now=clock.now(),
+        tenant_id=tenant_id, resource_type="user", resource_id=user_id, detail={"username": updated.username},
+    )
+    return _to_response(updated)
+
+
+def _missing(user_id: str):
+    raise NotFoundError(f"user not found: {user_id}")
+
+
+async def _managed_user(
+    store: RbacStoreBase, tenant_store: TenantStoreBase, claims: TokenClaims, tenant_id: str, user_id: str
+) -> AdminPrincipal:
+    """The user to act on, after checking the caller may manage them: their
+    own customer for a customer admin, and then only viewers."""
     await _require_tenant(tenant_store, claims, tenant_id)
     target = await store.get_by_id(user_id)
     # A user in another tenant is reported as missing, not forbidden, so
@@ -145,18 +213,7 @@ async def update_user(
         raise NotFoundError(f"user not found: {user_id}")
     if claims.role == AdminRole.TENANT_ADMIN.value and target.role != AdminRole.TENANT_VIEWER:
         raise ForbiddenError()
-
-    was_active = target.is_active  # read before the update: a store may hand back the same object
-    updated = await store.set_active(user_id, body.is_active)
-    if updated is None:
-        raise NotFoundError(f"user not found: {user_id}")
-    if was_active != body.is_active:
-        await record_audit_event(
-            audit_store, event_type="USER_ENABLED" if body.is_active else "USER_DISABLED",
-            actor=claims.subject, now=clock.now(), tenant_id=tenant_id,
-            resource_type="user", resource_id=user_id, detail={"username": updated.username},
-        )
-    return _to_response(updated)
+    return target
 
 
 @router.post("/me/password")

@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 # admin_principals.username is VARCHAR(100). Lower-case so the same person
 # can't end up with two accounts that differ only by case (login matches
@@ -44,12 +44,31 @@ class UserCreateRequest(BaseModel):
 
 
 class UserUpdateRequest(BaseModel):
-    """Only enabling/disabling for now; role changes and password resets are
-    separate, later changes."""
+    """Enable/disable and/or change role. Password resets have their own call
+    (POST .../reset-password) so a temporary password is never sent along
+    with unrelated changes."""
 
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    is_active: bool = Field(alias="isActive")
+    is_active: bool | None = Field(default=None, alias="isActive")
+    role: Literal["tenant_admin", "tenant_viewer"] | None = None
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> "UserUpdateRequest":
+        if self.is_active is None and self.role is None:
+            raise ValueError("give isActive and/or role")
+        return self
+
+
+class PasswordResetRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    temporary_password: str = Field(alias="temporaryPassword")
+
+    @field_validator("temporary_password")
+    @classmethod
+    def _password(cls, value: str) -> str:
+        return _check_password(value)
 
 
 class UserResponse(BaseModel):

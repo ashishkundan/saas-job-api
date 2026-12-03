@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-from .identity import AdminPrincipal
+from .identity import AdminPrincipal, AdminRole
 
 
 class RbacStoreBase(ABC):
@@ -29,6 +29,10 @@ class RbacStoreBase(ABC):
     @abstractmethod
     async def set_active(self, principal_id: str, is_active: bool) -> AdminPrincipal | None:
         """Enable or disable one principal; None if it doesn't exist."""
+
+    @abstractmethod
+    async def set_role(self, principal_id: str, role: AdminRole) -> AdminPrincipal | None:
+        """Change one principal's role; None if it doesn't exist."""
 
     @abstractmethod
     async def set_password(

@@ -269,12 +269,123 @@ async def test_user_from_another_customer_is_404(client, platform_token, tenant_
     assert (await _set_active(client, platform_token, tenant_a, "no-such-user", False)).status_code == 404
 
 
-async def test_update_only_accepts_is_active(client, platform_token, tenant_a) -> None:
+async def test_update_needs_a_known_change(client, platform_token, tenant_a) -> None:
     await _create_user(client, platform_token, tenant_a, "u@x.test")
     user_id = await _user_id(client, platform_token, tenant_a, "u@x.test")
+
+    for payload in [{}, {"username": "other@x.test"}, {"role": "platform_admin"}, {"isActive": "maybe"}]:
+        resp = await client.patch(
+            f"/admin/v1/tenants/{tenant_a}/users/{user_id}", json=payload, headers=_auth(platform_token)
+        )
+        assert resp.status_code == 400, payload
+
+
+# ---- role change -------------------------------------------------------------------
+
+
+async def test_platform_admin_promotes_a_viewer_and_their_old_session_ends(
+    app, client, platform_token, tenant_a
+) -> None:
+    viewer = await _active_user_token(client, platform_token, tenant_a, "v@tenant-a.test", "tenant_viewer")
+    user_id = await _user_id(client, platform_token, tenant_a, "v@tenant-a.test")
 
     resp = await client.patch(
         f"/admin/v1/tenants/{tenant_a}/users/{user_id}", json={"role": "tenant_admin"}, headers=_auth(platform_token)
     )
 
-    assert resp.status_code == 400
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["role"] == "tenant_admin"
+    # The token still says tenant_viewer: it must not keep working.
+    assert (await client.get(f"/admin/v1/tenants/{tenant_a}", headers=_auth(viewer))).status_code == 401
+    fresh = await _login(client, "v@tenant-a.test", NEW)
+    assert fresh["role"] == "tenant_admin"
+    assert (await client.get(f"/admin/v1/tenants/{tenant_a}/users", headers=_auth(fresh["accessToken"]))).status_code == 200
+    events = [e for e in await app.state.audit_store.list_recent(tenant_id=tenant_a) if e.event_type == "USER_ROLE_CHANGED"]
+    assert events[0].detail == {"username": "v@tenant-a.test", "oldRole": "tenant_viewer", "newRole": "tenant_admin"}
+
+
+async def test_platform_admin_demotes_and_disables_in_one_call(client, platform_token, tenant_a, tenant_a_admin) -> None:
+    admin_id = await _user_id(client, platform_token, tenant_a, "ana@tenant-a.test")
+
+    resp = await client.patch(
+        f"/admin/v1/tenants/{tenant_a}/users/{admin_id}",
+        json={"role": "tenant_viewer", "isActive": False},
+        headers=_auth(platform_token),
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["role"] == "tenant_viewer"
+    assert resp.json()["isActive"] is False
+
+
+async def test_customer_admin_cannot_change_roles(client, platform_token, tenant_a, tenant_a_admin) -> None:
+    await _create_user(client, platform_token, tenant_a, "v@tenant-a.test")
+    viewer_id = await _user_id(client, tenant_a_admin, tenant_a, "v@tenant-a.test")
+
+    resp = await client.patch(
+        f"/admin/v1/tenants/{tenant_a}/users/{viewer_id}", json={"role": "tenant_admin"}, headers=_auth(tenant_a_admin)
+    )
+
+    assert resp.status_code == 403
+
+
+# ---- password reset ----------------------------------------------------------------
+
+RESET = "Reset-temporary-789"
+
+
+async def _reset(client, token, tenant_id, user_id, password=RESET) -> httpx.Response:
+    return await client.post(
+        f"/admin/v1/tenants/{tenant_id}/users/{user_id}/reset-password",
+        json={"temporaryPassword": password},
+        headers=_auth(token),
+    )
+
+
+async def test_platform_admin_resets_a_forgotten_password(app, client, platform_token, tenant_a, tenant_a_admin) -> None:
+    admin_id = await _user_id(client, platform_token, tenant_a, "ana@tenant-a.test")
+
+    resp = await _reset(client, platform_token, tenant_a, admin_id)
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["mustChangePassword"] is True
+    # Old password gone; their open session can now only change the password.
+    old = await client.post("/admin/v1/login", json={"username": "ana@tenant-a.test", "password": NEW})
+    assert old.status_code == 401
+    still_open = await client.get(f"/admin/v1/tenants/{tenant_a}", headers=_auth(tenant_a_admin))
+    assert still_open.json() == {"error": "PASSWORD_CHANGE_REQUIRED"}
+    login = await _login(client, "ana@tenant-a.test", RESET)
+    assert login["mustChangePassword"] is True
+    changed = await client.post(
+        "/admin/v1/me/password",
+        json={"currentPassword": RESET, "newPassword": "Brand-new-pass-000"},
+        headers=_auth(login["accessToken"]),
+    )
+    assert changed.status_code == 200
+    assert (await _login(client, "ana@tenant-a.test", "Brand-new-pass-000"))["mustChangePassword"] is False
+    events = [e.event_type for e in await app.state.audit_store.list_recent(tenant_id=tenant_a)]
+    assert "USER_PASSWORD_RESET" in events
+
+
+async def test_customer_admin_resets_a_viewer_but_not_an_admin(client, platform_token, tenant_a, tenant_a_admin) -> None:
+    await _create_user(client, platform_token, tenant_a, "v@tenant-a.test")
+    viewer_id = await _user_id(client, tenant_a_admin, tenant_a, "v@tenant-a.test")
+    own_id = await _user_id(client, tenant_a_admin, tenant_a, "ana@tenant-a.test")
+
+    assert (await _reset(client, tenant_a_admin, tenant_a, viewer_id)).status_code == 200
+    assert (await _reset(client, tenant_a_admin, tenant_a, own_id)).status_code == 403
+
+
+async def test_reset_checks(client, platform_token, tenant_a, tenant_b) -> None:
+    await _create_user(client, platform_token, tenant_a, "a@x.test")
+    await _create_user(client, platform_token, tenant_b, "b@x.test")
+    a_id = await _user_id(client, platform_token, tenant_a, "a@x.test")
+    b_id = await _user_id(client, platform_token, tenant_b, "b@x.test")
+    viewer = await _active_user_token(client, platform_token, tenant_a, "v@tenant-a.test", "tenant_viewer")
+
+    assert (await _reset(client, platform_token, tenant_a, a_id, password="short")).status_code == 400
+    assert (await _reset(client, platform_token, tenant_a, b_id)).status_code == 404
+    assert (await _reset(client, viewer, tenant_a, a_id)).status_code == 403
+    assert (
+        await client.post(f"/admin/v1/tenants/{tenant_a}/users/{a_id}/reset-password", json={"temporaryPassword": RESET})
+    ).status_code == 401
