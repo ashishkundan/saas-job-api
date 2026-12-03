@@ -61,6 +61,20 @@ The app's settings come from Key Vault references, which the container app resol
 | `gateway-tokens-json` | `SAAS_JOB_API_GATEWAY_TOKENS_JSON` | `bootstrap-secrets.sh` (`{}`), then you |
 | `gateway-tenants-json` | `SAAS_JOB_API_GATEWAY_TENANTS_JSON` | `bootstrap-secrets.sh` (`{}`), then you |
 
+## Gateway enrolment from the portal
+
+The API issues gateway enrolment files itself (`POST /admin/v1/tenants/{id}/gateways/{gid}/enrolment`).
+For that, `modules/acr-token-issuer.bicep` gives the API identity a narrow custom role,
+**CV360 ACR gateway token issuer**, on the shared registry: create each customer's read-only
+`gw-<customer>` token on the `cde-plugins-pull` scope map and generate its passwords. No push,
+no registry or scope-map changes. `app.bicep` sets `SAAS_JOB_API_ACR_REGISTRY_ID`,
+`SAAS_JOB_API_PLUGIN_REGISTRY` and `SAAS_JOB_API_MANAGED_IDENTITY_CLIENT_ID` (`gatewayEnrolment`
+param, default on; off = the endpoint answers 503).
+
+Creating the role definition needs **Owner** or **User Access Administrator** on the registry's
+resource group; assigning it needs Role Based Access Control Administrator. The role has a fixed
+id, so dev and prod deployments share it and each adds its own assignment.
+
 ## First deployment
 
 Run these from the repository root with the Azure CLI signed in (`az login`).

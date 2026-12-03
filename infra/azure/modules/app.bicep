@@ -19,8 +19,13 @@ param maxReplicas int
 param corsAllowOrigins string = ''
 @description('Anchored regex of extra allowed origins, e.g. Netlify deploy previews. Empty: none.')
 param corsAllowOriginRegex string = ''
+@description('Let the API issue gateway enrolment files (per-customer registry pull tokens on the plugin registry).')
+param gatewayEnrolment bool = true
+@description('Repository path of the signed plugins in the registry.')
+param pluginRepository string = 'cde-plugins'
 
 var acrPull = '7f951dda-4ed3-4680-a7ca-43fe172d538d' // AcrPull (built-in)
+var acrId = resourceId(subscription().subscriptionId, acrResourceGroup, 'Microsoft.ContainerRegistry/registries', acrName)
 
 // Key Vault secret name -> container app secret name / environment variable.
 var vaultSecrets = [
@@ -49,6 +54,15 @@ var settings = [
   { name: 'SAAS_JOB_API_CORS_ALLOW_ORIGIN_REGEX', value: corsAllowOriginRegex }
 ]
 
+// Gateway enrolment files (step 8b): which registry the per-customer pull
+// tokens live on, and the identity the API uses to create them. Unset ->
+// the enrolment endpoint answers 503.
+var enrolmentSettings = gatewayEnrolment ? [
+  { name: 'SAAS_JOB_API_ACR_REGISTRY_ID', value: acrId }
+  { name: 'SAAS_JOB_API_PLUGIN_REGISTRY', value: '${acrName}.azurecr.io/${pluginRepository}' }
+  { name: 'SAAS_JOB_API_MANAGED_IDENTITY_CLIENT_ID', value: reference(identityId, '2023-01-31').clientId }
+] : []
+
 var secretEnv = [for s in vaultSecrets: { name: s.env, secretRef: s.name }]
 
 // AcrPull for the API identity, granted where the registry lives.
@@ -56,6 +70,13 @@ module pull 'acr-pull.bicep' = {
   name: 'cv360-acr-pull-${env}'
   scope: resourceGroup(acrResourceGroup)
   params: { acrName: acrName, identityId: identityId, identityPrincipalId: identityPrincipalId, roleId: acrPull }
+}
+
+// Narrow custom role for issuing gateway registry pull tokens.
+module tokenIssuer 'acr-token-issuer.bicep' = if (gatewayEnrolment) {
+  name: 'cv360-acr-token-issuer-${env}'
+  scope: resourceGroup(acrResourceGroup)
+  params: { acrName: acrName, identityId: identityId, identityPrincipalId: identityPrincipalId }
 }
 
 resource environment 'Microsoft.App/managedEnvironments@2024-03-01' = {
@@ -97,7 +118,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
           name: 'api'
           image: apiImage
           resources: { cpu: json('0.5'), memory: '1Gi' }
-          env: concat(settings, secretEnv)
+          env: concat(settings, enrolmentSettings, secretEnv)
           probes: [
             { type: 'Liveness', httpGet: { path: '/healthz', port: 8080 }, periodSeconds: 30 }
             { type: 'Readiness', httpGet: { path: '/healthz', port: 8080 }, periodSeconds: 10 }
