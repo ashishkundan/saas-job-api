@@ -63,6 +63,13 @@ class PostgresScheduleStore(ScheduleStoreBase):
             raise NotFoundError(f"schedule not found: {schedule.schedule_id}")
         return self._row_to_schedule(row)
 
+    async def delete_for_target(self, tenant_id: str, target_id: str) -> int:
+        async with self.pool.acquire() as conn:
+            result = await conn.execute(
+                "DELETE FROM schedules WHERE tenant_id = $1 AND target_id = $2", tenant_id, target_id
+            )
+        return int(result.split()[-1])
+
     async def delete(self, tenant_id: str, schedule_id: str) -> None:
         async with self.pool.acquire() as conn:
             result = await conn.execute(

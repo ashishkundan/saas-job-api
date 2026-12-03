@@ -27,6 +27,11 @@ class ScheduleStoreBase(ABC):
         schedule. Raise NotFoundError if it doesn't exist for that tenant."""
 
     @abstractmethod
+    async def delete_for_target(self, tenant_id: str, target_id: str) -> int:
+        """Remove every schedule of one target (when the target is deleted).
+        Returns how many were removed."""
+
+    @abstractmethod
     async def delete(self, tenant_id: str, schedule_id: str) -> None:
         """Remove one schedule. Raise NotFoundError if it doesn't exist for that tenant."""
 

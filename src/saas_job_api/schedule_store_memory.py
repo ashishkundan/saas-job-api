@@ -42,6 +42,13 @@ class MemoryScheduleStore(ScheduleStoreBase):
             current.next_run_at = schedule.next_run_at
             return current
 
+    async def delete_for_target(self, tenant_id: str, target_id: str) -> int:
+        async with self._lock:
+            doomed = [sid for sid, s in self._schedules.items() if s.tenant_id == tenant_id and s.target_id == target_id]
+            for sid in doomed:
+                del self._schedules[sid]
+            return len(doomed)
+
     async def delete(self, tenant_id: str, schedule_id: str) -> None:
         async with self._lock:
             schedule = self._schedules.get(schedule_id)

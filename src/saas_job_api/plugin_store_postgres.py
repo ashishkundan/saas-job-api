@@ -7,7 +7,7 @@ from datetime import datetime
 
 from asyncpg import Pool
 
-from .plugin_store_base import PluginStoreBase
+from .plugin_store_base import PluginStoreBase, group_releases
 
 
 class PostgresPluginStore(PluginStoreBase):
@@ -73,6 +73,11 @@ class PostgresPluginStore(PluginStoreBase):
                     tenant_id, plugin_ref, version,
                 )
         return row["pinned_version"]
+
+    async def published_versions(self) -> dict[str, list[str]]:
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch("SELECT path FROM plugin_repo_files WHERE kind = 'targets'")
+        return group_releases(row["path"] for row in rows)
 
     async def is_published(self, plugin_ref: str, version: str) -> bool:
         # Release documents are stored as targets/<plugin>/<sha256>.<version>.json.

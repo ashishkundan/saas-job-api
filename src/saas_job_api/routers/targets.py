@@ -21,6 +21,7 @@ from ..models.tenancy import (
     TargetResponse,
 )
 from ..plugin_store_base import PluginStoreBase
+from ..schedule_store_base import ScheduleStoreBase
 from ..target_store_base import TargetStoreBase
 from ..tenancy import Target, new_target_id, resolve_plugin_version
 from ..time_provider import Clock
@@ -36,6 +37,10 @@ def get_target_store(request: Request) -> TargetStoreBase:
 
 def get_plugin_store(request: Request) -> PluginStoreBase:
     return request.app.state.plugin_store
+
+
+def get_schedule_store(request: Request) -> ScheduleStoreBase:
+    return request.app.state.schedule_store
 
 
 def get_audit_store(request: Request) -> AuditLogStoreBase:
@@ -199,11 +204,16 @@ async def delete_target(
     audit_store: AuditLogStoreBase = Depends(get_audit_store),
     clock: Clock = Depends(get_clock),
     claims: TokenClaims = Depends(require_any_role(*_WRITE_ROLES)),
-) -> dict[str, str]:
+    schedule_store: ScheduleStoreBase = Depends(get_schedule_store),
+) -> dict[str, str | int]:
+    """Deletes the target and its schedules (a schedule without its target
+    can never run)."""
     require_tenant_access(claims, tenant_id)
     await store.delete(tenant_id, target_id)
+    removed = await schedule_store.delete_for_target(tenant_id, target_id)
     await record_audit_event(
         audit_store, event_type="TARGET_DELETED", actor=claims.subject,
         tenant_id=tenant_id, resource_type="target", resource_id=target_id, now=clock.now(),
+        detail={"schedulesDeleted": removed},
     )
-    return {"status": "deleted", "targetId": target_id}
+    return {"status": "deleted", "targetId": target_id, "schedulesDeleted": removed}
