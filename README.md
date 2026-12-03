@@ -23,9 +23,9 @@ Default admin token: `dev-admin-token`. Override via `SAAS_JOB_API_*` env vars
 
 ## Plan A production release prerequisites
 
-The reviewed Plan A SaaS baseline is `85c29b0`. Production is intended to
-use Render API instances with Render PostgreSQL, not the in-memory
-development fallback or a database on the operator's laptop. Confirm the
+The reviewed Plan A SaaS baseline is `85c29b0`. Production runs in Azure
+(Container Apps with PostgreSQL; see `infra/azure/README.md`), not the
+in-memory development fallback or a database on the operator's laptop. Confirm the
 actual deployed revision, database selection, current schema and tested
 backup/restore process before authorizing a release.
 
@@ -55,9 +55,10 @@ alembic -c alembic.ini current
 
 Use the installed `alembic` executable rather than `python -m alembic`
 from the repository directory, whose local migration package shadows the
-installed module. Require `009 (head)`. The current Render blueprint
-neither installs migration extras nor defines a predeploy migration hook;
-do not assume ordinary application deployment applies migrations.
+installed module. Require the current head revision. In Azure, migrations
+run as the separate job `caj-cv360-migrate-<env>` before a new API revision
+takes traffic (see `infra/azure/README.md`); do not assume ordinary
+application deployment applies migrations.
 This procedure is not authorization to run against production.
 
 For local validation only, set `SAAS_JOB_API_TEST_DATABASE_URL` to an
@@ -253,73 +254,22 @@ skipped automatically if that import fails, e.g. when this directory is
 copied out on its own.
 
 
-## Production Deployment (Render)
+## Deployment (Azure)
 
-This implementation supports production deployment on [Render.com](https://render.com) with persistent PostgreSQL storage and horizontal scaling.
+The API runs in Azure Container Apps, dev and prod, with PostgreSQL, Key
+Vault secrets and a separate Alembic migration job. Everything is described
+in Bicep under `infra/azure/`; how to deploy, pause, rebuild and query it is in
+[`infra/azure/README.md`](infra/azure/README.md).
 
-### Prerequisites
+| | Container App | Resource group |
+|---|---|---|
+| dev | `ca-cv360-api-dev` | `rg-cv360-app-dev` |
+| prod | `ca-cv360-api-prod` | `rg-cv360-app-prod` |
 
-- Render account (free tier available)
-- GitHub repository (https://github.com/ashishkundan/saas-job-api)
-- Production-ready secrets (admin token, gateway tokens)
+Each Container App's address is shown by
+`az containerapp show -g <rg> -n <app> --query properties.configuration.ingress.fqdn -o tsv`.
 
-### Deploy from render.yaml
+The customer portal (SSL-Certificate repo) is an Azure Static Web App,
+`swa-cv360-<env>` (`infra/azure/modules/static-web-app.bicep`).
 
-1. **Push to GitHub** (if not already done):
-   ```bash
-   git push origin main
-   ```
-
-2. **Connect to Render**:
-   - Go to https://dashboard.render.com
-   - Click "New +" → "Blueprint"
-   - Select your GitHub repository
-   - Select `render.yaml` in this repo
-
-3. **Set environment variables** (in Render dashboard after creating the blueprint):
-   - `SAAS_JOB_API_ADMIN_TOKEN` — Generate a strong random token (e.g., `$(python -c 'import secrets; print(secrets.token_urlsafe(32))')`)
-   - `SAAS_JOB_API_GATEWAY_TOKENS_JSON` — JSON map of tokens to gateway IDs, e.g. `{"your-token":"gw_prod_1"}`
-   - `SAAS_JOB_API_GATEWAY_TENANTS_JSON` — JSON map of gateway IDs to the tenant (customer) each may claim jobs for, e.g. `{"gw_prod_1":"tenant-001"}`. **Required:** a gateway with no tenant gets `403` on poll, and a gateway only ever receives jobs whose `tenantId` matches its own.
-
-4. **Deploy**:
-   - Click "Deploy blueprint"
-   - Render will automatically:
-     - Create a managed PostgreSQL 15 database
-     - Spin up 2 Web Service instances (auto-scaling 2-10)
-     - Run database migrations on startup
-     - Sync job state across all instances
-
-### Architecture
-
-- **Database**: Render-managed PostgreSQL 15 (auto-backups, HA failover)
-- **API instances**: 2-10 Web Services (auto-scaling on CPU/memory)
-- **Network**: Private network between API and DB (no internet exposure)
-- **Logging**: Structured JSON logs (visible in Render dashboard)
-
-### Monitoring
-
-Jobs are persisted in the PostgreSQL `jobs` table. View job state via:
-```bash
-curl https://your-render-app.onrender.com/admin/jobs \
-  -H "X-Admin-Token: $YOUR_ADMIN_TOKEN"
-```
-
-JSON structured logs appear in the Render dashboard with fields:
-- `event`: "job_claimed", "job_acknowledged", "poll_no_jobs", "poll_fault_injected"
-- `gateway_id`: Requesting gateway ID
-- `job_id`: Job ID(s) affected
-- `count`: Number of jobs (for claims)
-
-### Troubleshooting
-
-**"database connection failed"**: Verify `SAAS_JOB_API_DATABASE_URL` is set correctly (Render sets this automatically from the PostgreSQL service).
-
-**"job not found"**: Jobs persist across restarts only if PostgreSQL service stays alive. Render's managed Postgres has auto-failover; manually deleting the service will lose all jobs.
-
-**Horizontal scaling**: The database enforces atomicity via transactions (PostgreSQL ACID). Multiple instances safely claim, reserve, and acknowledge jobs without duplication. No manual coordination needed.
-
-### Cost
-
-- Render Free/Starter tier: $0-7/month (includes 1 free PostgreSQL instance)
-- Standard tier: ~$50-200/month depending on scale
-- See [Render pricing](https://render.com/pricing) for details
+Render (`render.yaml`) and Netlify were used before Azure and are retired.

@@ -64,7 +64,7 @@ class Settings(BaseSettings):
     gateway_failed_after_seconds: float = 1_800.0
 
     # Phase 2.5: scheduler_tick.py runs inside every web instance
-    # (render.yaml numInstances: 2) - double-firing is prevented by
+    # (several API replicas) - double-firing is prevented by
     # ScheduleStoreBase.claim_due()'s SELECT ... FOR UPDATE SKIP LOCKED
     # claim, not by only one instance running the loop.
     scheduler_enabled: bool = True
@@ -96,7 +96,7 @@ class Settings(BaseSettings):
     # Browser origins allowed to call the API (CORS), for the customer
     # portal. Comma-separated exact origins, e.g.
     # "https://portal.example.com,http://localhost:5173", plus an optional
-    # regex for generated addresses such as Netlify deploy previews. Both
+    # regex for generated addresses such as the portal's pull-request previews. Both
     # empty (the default) = no CORS middleware at all, so browsers on other
     # origins are refused exactly as before. CORS only lets a page read the
     # response; every route still needs its normal token.

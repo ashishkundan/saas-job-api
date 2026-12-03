@@ -1,5 +1,5 @@
 """CORS for the browser-based customer portal: off by default, exact origins
-plus an optional anchored regex (Netlify deploy previews), bearer tokens only."""
+plus an optional anchored regex (e.g. the portal's pull-request previews), bearer tokens only."""
 
 from __future__ import annotations
 

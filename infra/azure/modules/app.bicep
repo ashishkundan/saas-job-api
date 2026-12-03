@@ -17,7 +17,7 @@ param minReplicas int
 param maxReplicas int
 @description('Browser origins allowed to call the API (CORS), comma-separated. Empty: none.')
 param corsAllowOrigins string = ''
-@description('Anchored regex of extra allowed origins, e.g. Netlify deploy previews. Empty: none.')
+@description('Anchored regex of extra allowed origins, e.g. the portal pull-request previews. Empty: none.')
 param corsAllowOriginRegex string = ''
 @description('Let the API issue gateway enrolment files (per-customer registry pull tokens on the plugin registry).')
 param gatewayEnrolment bool = true
