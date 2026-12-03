@@ -24,9 +24,13 @@ class JobState(StrEnum):
     # COMPLETED: never reissued and never open for the scheduler's overlap
     # guard, so the next scheduled run goes ahead.
     FAILED = "FAILED"
+    # Set when the job's target is deleted while the job is still waiting
+    # for a gateway (AVAILABLE): it is never handed out. Terminal like
+    # COMPLETED/FAILED. failure_code says why (TARGET_DELETED), failed_at when.
+    CANCELLED = "CANCELLED"
 
 
-TERMINAL_JOB_STATES = frozenset({JobState.COMPLETED, JobState.FAILED})
+TERMINAL_JOB_STATES = frozenset({JobState.COMPLETED, JobState.FAILED, JobState.CANCELLED})
 
 
 @dataclass

@@ -66,6 +66,20 @@ class MemoryJobStore(JobStoreBase):
                 return job.job_id
             return None
 
+    async def cancel_waiting_for_target(
+        self, *, tenant_id: str, target_id: str, failure_code: str, reason: str, now: datetime
+    ) -> list[str]:
+        async with self._lock:
+            cancelled = []
+            for job in self._jobs.values():
+                if (job.tenant_id, job.target_id) == (tenant_id, target_id) and job.state == JobState.AVAILABLE:
+                    job.state = JobState.CANCELLED
+                    job.failure_code = failure_code
+                    job.failure_reason = reason
+                    job.failed_at = now
+                    cancelled.append(job.job_id)
+            return cancelled
+
     async def set_fault(self, status_code: int, retry_after_seconds: float | None) -> None:
         async with self._lock:
             self._pending_fault = PendingFault(status_code, retry_after_seconds)

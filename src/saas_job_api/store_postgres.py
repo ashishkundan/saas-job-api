@@ -72,16 +72,27 @@ class PostgresJobStore(JobStoreBase):
     async def open_schedule_job(
         self, *, tenant_id: str, target_id: str, schedule_id: str, acknowledged_after: datetime
     ) -> str | None:
-        # Served by ix_jobs_open_by_target (migrations 013, 014): only unfinished
+        # Served by ix_jobs_open_by_target (migrations 013, 014, 019): only unfinished
         # rows of one target are scanned, however large the jobs table grows.
         async with self.pool.acquire() as conn:
             return await conn.fetchval(
                 "SELECT job_id FROM jobs WHERE tenant_id = $1 AND target_id = $2 "
-                "AND state NOT IN ('COMPLETED', 'FAILED') AND payload->>'scheduleId' = $3 "
+                "AND state NOT IN ('COMPLETED', 'FAILED', 'CANCELLED') AND payload->>'scheduleId' = $3 "
                 "AND (state <> 'ACKNOWLEDGED' OR COALESCE(ack_received_at, scheduled_at) > $4) "
                 "ORDER BY scheduled_at DESC LIMIT 1",
                 tenant_id, target_id, schedule_id, acknowledged_after,
             )
+
+    async def cancel_waiting_for_target(
+        self, *, tenant_id: str, target_id: str, failure_code: str, reason: str, now: datetime
+    ) -> list[str]:
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "UPDATE jobs SET state = 'CANCELLED', failure_code = $3, failure_reason = $4, failed_at = $5, "
+                "updated_at = $5 WHERE tenant_id = $1 AND target_id = $2 AND state = 'AVAILABLE' RETURNING job_id",
+                tenant_id, target_id, failure_code, reason[:100], now,
+            )
+        return [row["job_id"] for row in rows]
 
     async def set_fault(self, status_code: int, retry_after_seconds: float | None) -> None:
         """Store a transient fault (in-memory, for testing)."""

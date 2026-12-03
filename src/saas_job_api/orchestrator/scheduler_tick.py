@@ -146,6 +146,7 @@ async def reissue_orphaned_jobs(
     degraded_after_seconds: float,
     unreachable_after_seconds: float,
     failed_after_seconds: float,
+    target_store: TargetStoreBase | None = None,
 ) -> int:
     """Orphaned-job reissue: an ACKNOWLEDGED job whose owning gateway has
     decayed to UNREACHABLE/FAILED, and has sat that long since
@@ -175,6 +176,16 @@ async def reissue_orphaned_jobs(
         return 0
 
     reissued = await job_store.reissue_orphaned(now=now, unreachable_gateway_ids=unreachable_ids, sla_seconds=sla_seconds)
+    if reissued and target_store is not None:
+        # A job whose target was deleted meanwhile must not be offered again.
+        for tenant_id, target_id in {(j.tenant_id, j.target_id) for j in reissued if j.tenant_id and j.target_id}:
+            if await target_store.get(tenant_id, target_id) is None:
+                gone = await job_store.cancel_waiting_for_target(
+                    tenant_id=tenant_id, target_id=target_id, failure_code="TARGET_DELETED",
+                    reason="target deleted before the job was reissued", now=now,
+                )
+                if gone:
+                    logger.warning("scheduler_tick: cancelled %d reissued job(s) of deleted target '%s'", len(gone), target_id)
     if reissued:
         logger.warning(
             "scheduler_tick: reissued %d orphaned job(s) from unreachable gateway(s) %s",
@@ -219,6 +230,7 @@ async def start_scheduler_loop(
             await reissue_orphaned_jobs(
                 job_store=job_store,
                 health_store=health_store,
+                target_store=target_store,
                 clock=clock,
                 sla_seconds=orphaned_job_sla_seconds,
                 degraded_after_seconds=gateway_degraded_after_seconds,
