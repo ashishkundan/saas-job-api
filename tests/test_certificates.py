@@ -152,3 +152,28 @@ async def test_a_deleted_targets_certificates_drop_out(app, client, viewer, cloc
     assert [i["fingerprint"] for i in items] == ["stay"]
     summary = (await client.get(f"{URL}/summary", headers=viewer)).json()
     assert summary["certificates"] == 1 and summary["targetsScanned"] == 1
+
+
+async def test_probe_results_are_not_certificates(app, client, viewer, clock) -> None:
+    """The lab's network probe reports through the results endpoint too; its
+    'certificates' are diagnostics and must not count."""
+    now = clock.now()
+    await app.state.target_store.create(
+        Target(
+            target_id="probe-443", tenant_id=TEST_TENANT_ID, name="probe", host="probe.example.test",
+            port=443, plugin_ref="net-probe", plugin_version="1.0", created_at=now,
+        )
+    )
+    await scan(app, TEST_TARGET_ID, [cert("real", 50, now)], now)
+    await app.state.inventory_store.submit_result(
+        job_id="job-probe", attempt_token="probe-1", tenant_id=TEST_TENANT_ID, target_id="probe-443",
+        plugin_id="net-probe", plugin_version="1.0",
+        certificates=[cert("probe-a", -5, now, subject="name resolution example.com: BLOCKED"), cert("probe-b", 5, now)],
+        received_at=now,
+    )
+
+    items = (await client.get(URL, headers=viewer)).json()
+    assert [i["fingerprint"] for i in items] == ["real"]
+    summary = (await client.get(f"{URL}/summary", headers=viewer)).json()
+    assert (summary["certificates"], summary["expired"], summary["expiringIn30Days"]) == (1, 0, 0)
+    assert (summary["targetsScanned"], summary["targetsTotal"]) == (1, 1)

@@ -29,6 +29,10 @@ from ..time_provider import Clock
 
 router = APIRouter(prefix="/admin/v1/tenants/{tenant_id}/certificates", tags=["certificates"])
 
+# Plugins whose results are diagnostics, not certificates (left out of the
+# inventory and the target counts).
+NON_CERTIFICATE_PLUGINS = frozenset({"net-probe"})
+
 EXPIRING_DAYS = 30
 SOON_DAYS = 7
 LIST_MAX = 2000
@@ -112,10 +116,16 @@ def build_inventory(records: list[CertificateRecord], targets: dict[str, Target]
 
 
 async def _inventory(tenant_id: str, inventory: InventoryStoreBase, target_store: TargetStoreBase, now: datetime):
-    targets = {t.target_id: t for t in await target_store.list_by_tenant(tenant_id)}
+    # Diagnostic plugins (e.g. the lab's network probe) report through the
+    # results endpoint too, but what they report isn't certificates: they
+    # neither count as inventory nor as scan targets.
+    targets = {t.target_id: t for t in await target_store.list_by_tenant(tenant_id) if t.plugin_ref not in NON_CERTIFICATE_PLUGINS}
     # A deleted target's last result is no longer the customer's inventory.
     # (Records without a target, from before targets existed, are kept.)
-    records = [r for r in await inventory.current_by_tenant(tenant_id) if r.target_id is None or r.target_id in targets]
+    records = [
+        r for r in await inventory.current_by_tenant(tenant_id)
+        if r.plugin_id not in NON_CERTIFICATE_PLUGINS and (r.target_id is None or r.target_id in targets)
+    ]
     return records, targets, build_inventory(records, targets, now)
 
 
