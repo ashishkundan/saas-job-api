@@ -99,6 +99,21 @@ async def put_repo_file(kind: str, path: str, request: Request,
     return Response(status_code=204)
 
 
+# ------------------------------------------------------- catalogue
+
+catalogue_router = APIRouter(prefix="/admin/v1/plugins", tags=["plugins"])
+
+
+@catalogue_router.get("")
+async def list_published_plugins(store: PluginStoreBase = Depends(get_plugin_store),
+                                 claims: TokenClaims = Depends(authenticated_admin_principal)) -> list[dict]:
+    """Plugins with a published release and their versions (oldest first),
+    so the portal can offer them when enabling a plugin for a customer.
+    Public information: nothing tenant-specific."""
+    del claims
+    return [{"pluginRef": plugin, "versions": versions} for plugin, versions in (await store.published_versions()).items()]
+
+
 # ------------------------------------------------------- tenant entitlements
 
 entitlement_router = APIRouter(prefix="/admin/v1/tenants/{tenant_id}/plugins", tags=["plugins"])

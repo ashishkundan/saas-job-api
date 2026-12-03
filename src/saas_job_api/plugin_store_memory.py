@@ -6,7 +6,7 @@ import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from .plugin_store_base import PluginStoreBase
+from .plugin_store_base import PluginStoreBase, group_releases
 
 
 @dataclass
@@ -57,6 +57,10 @@ class MemoryPluginStore(PluginStoreBase):
             else:
                 self._pins[(tenant_id, plugin_ref)] = version
             return previous
+
+    async def published_versions(self) -> dict[str, list[str]]:
+        async with self._lock:
+            return group_releases(path for kind, path in self._files if kind == "targets")
 
     async def is_published(self, plugin_ref: str, version: str) -> bool:
         async with self._lock:

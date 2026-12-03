@@ -72,6 +72,33 @@ class PluginStoreBase(ABC):
         return (await self.pinned_versions(tenant_id)).get(plugin_ref)
 
     @abstractmethod
+    async def published_versions(self) -> dict[str, list[str]]:
+        """Every plugin with an uploaded release document, and its versions
+        (oldest first). The catalogue a platform admin enables plugins from."""
+
+    @abstractmethod
     async def is_published(self, plugin_ref: str, version: str) -> bool:
         """True if a signed release document for plugin_ref/version was ever
         uploaded. (Revocation is in the signed metadata; gateways enforce it.)"""
+
+
+def release_from_path(path: str) -> tuple[str, str] | None:
+    """targets/<plugin>/<sha256>.<version>.json -> (plugin, version)."""
+    if not _TARGET_PATH.match(path):
+        return None
+    plugin, _, name = path.partition("/")
+    return plugin, name[65:-5]
+
+
+def version_sort_key(version: str) -> tuple:
+    """1.10 after 1.9: numeric parts compare as numbers."""
+    return tuple((0, int(part), "") if part.isdigit() else (1, 0, part) for part in re.split(r"[.+-]", version))
+
+
+def group_releases(paths) -> dict[str, list[str]]:
+    found: dict[str, set[str]] = {}
+    for path in paths:
+        release = release_from_path(path)
+        if release:
+            found.setdefault(release[0], set()).add(release[1])
+    return {plugin: sorted(versions, key=version_sort_key) for plugin, versions in sorted(found.items())}
