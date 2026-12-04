@@ -161,9 +161,15 @@ class ScheduleCreateRequest(BaseModel):
     # value is rejected.
     job_type: str | None = Field(default=None, alias="jobType")
     manifest_version: str = Field(default="1.0", alias="manifestVersion")
-    interval_seconds: int = Field(alias="intervalSeconds")
-    # Defaults to "due immediately" (now) if omitted - main.py's clock
-    # provides "now" at request-handling time, not import time.
+    # An interval schedule gives intervalSeconds; a calendar schedule gives
+    # timeOfDay ("02:00"), optionally daysOfWeek (["mon", "fri"]; none =
+    # every day) and timeZone (IANA, default UTC) - see calendar_schedule.py.
+    interval_seconds: int | None = Field(default=None, alias="intervalSeconds")
+    time_of_day: str | None = Field(default=None, alias="timeOfDay")
+    days_of_week: list[str] | None = Field(default=None, alias="daysOfWeek")
+    time_zone: str | None = Field(default=None, alias="timeZone")
+    # Interval schedules only. Defaults to "due immediately" (now) if
+    # omitted - main.py's clock provides "now" at request-handling time.
     next_run_at: datetime | None = Field(default=None, alias="nextRunAt")
 
 
@@ -176,6 +182,11 @@ class ScheduleUpdateRequest(BaseModel):
     interval_seconds: int | None = Field(default=None, alias="intervalSeconds")
     enabled: bool | None = None
     next_run_at: datetime | None = Field(default=None, alias="nextRunAt")
+    # Calendar fields; "timeOfDay": null (with intervalSeconds) turns a
+    # calendar schedule back into an interval schedule.
+    time_of_day: str | None = Field(default=None, alias="timeOfDay")
+    days_of_week: list[str] | None = Field(default=None, alias="daysOfWeek")
+    time_zone: str | None = Field(default=None, alias="timeZone")
 
 
 class ScheduleResponse(BaseModel):
@@ -191,3 +202,6 @@ class ScheduleResponse(BaseModel):
     enabled: bool
     last_run_at: datetime | None = Field(default=None, alias="lastRunAt")
     created_at: datetime = Field(alias="createdAt")
+    time_of_day: str | None = Field(default=None, alias="timeOfDay")
+    days_of_week: list[str] = Field(default_factory=list, alias="daysOfWeek")
+    time_zone: str | None = Field(default=None, alias="timeZone")

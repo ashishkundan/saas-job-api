@@ -23,7 +23,8 @@ class ScheduleStoreBase(ABC):
 
     @abstractmethod
     async def update(self, schedule: Schedule) -> Schedule:
-        """Save interval_seconds, enabled and next_run_at of an existing
+        """Save interval_seconds, enabled, next_run_at and the calendar
+        fields (time_of_day, days_of_week, time_zone) of an existing
         schedule. Raise NotFoundError if it doesn't exist for that tenant."""
 
     @abstractmethod
@@ -39,7 +40,8 @@ class ScheduleStoreBase(ABC):
     async def claim_due(self, *, now: datetime, limit: int) -> list[Schedule]:
         """Atomically claim up to `limit` enabled schedules with
         next_run_at <= now, advancing each claimed schedule's next_run_at
-        to now + interval_seconds and last_run_at to now as part of the
+        (calendar_schedule.next_run_after: now + interval_seconds, or the
+        next calendar time) and last_run_at to now as part of the
         same atomic operation - not a separate step. That's what actually
         prevents scheduler_tick.py from double-firing across the 2
         API replicas (confirmed 2026-09-04: SELECT ... FOR

@@ -11,6 +11,9 @@ dependencies = [
     "asyncpg>=0.29",
     "python-json-logger>=2.0",
     "cryptography>=42,<48",
+    # IANA time zones for calendar schedules ("daily at 02:00, Australia/Sydney"),
+    # the same on every OS (Windows and slim images have no system tz database).
+    "tzdata>=2024.1",
 ]
 
 [project.optional-dependencies]
