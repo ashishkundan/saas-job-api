@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import timedelta
 
-from saas_job_api.domain import JobRecord, JobState
+from saas_job_api.domain import JobRecord
 from saas_job_api.identity import AdminRole
 from saas_job_api.tenancy import Target
 
@@ -28,13 +28,20 @@ def job(job_id: str, at, *, tenant_id: str = TEST_TENANT_ID, target_id: str = TE
 
 
 async def acknowledged(app, record: JobRecord) -> JobRecord:
-    """Seeds a job as if gw-1 had claimed and acknowledged it."""
-    await app.state.store.seed(record)
-    record.state = JobState.ACKNOWLEDGED
-    record.ack_gateway_id = "gw-1"
-    record.ack_received_at = record.scheduled_at + timedelta(seconds=30)
-    record.delivery_attempts = 1
-    return record
+    """Seeds a job, then has gw-1 claim and acknowledge it through the store
+    (so it works the same on the in-memory and the Postgres store). Call it
+    while no other job of the tenant is waiting, so the claim takes this one."""
+    store = app.state.store
+    await store.seed(record)
+    [claimed] = await store.claim(
+        gateway_id="gw-1", tenant_id=record.tenant_id, job_types=None, manifest_versions=None,
+        max_jobs=1, dispatch_slots=None,
+    )
+    assert claimed.job_id == record.job_id
+    return await store.acknowledge(
+        job_id=record.job_id, gateway_id="gw-1", receipt_token=claimed.receipt_token,
+        received_at=record.scheduled_at + timedelta(seconds=30), payload_hash=None, local_record_version=None,
+    )
 
 
 async def test_history_newest_first_with_outcomes(app, client, clock) -> None:

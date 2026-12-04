@@ -79,8 +79,14 @@ async def test_failed_scan_alert_until_a_later_scan_completes(app, client, clock
     assert s["failureReason"] == "PluginReportedFailureError" and s["host"] == "192.0.2.10"
     assert alert["since"] == s["finishedAt"] and s["finishedAt"] is not None
 
-    # Fixed: the next scan completes, and the alert goes away.
-    await completed_scan(app, "j6", TEST_TARGET_ID, t0)
+    # Fixed: the waiting scan runs and completes, and the alert goes away.
+    store = app.state.store
+    [claimed] = await store.claim(gateway_id="gw-1", tenant_id=TEST_TENANT_ID, job_types=None, manifest_versions=None,
+                                  max_jobs=1, dispatch_slots=None)
+    assert claimed.job_id == "j5"
+    await store.acknowledge(job_id="j5", gateway_id="gw-1", receipt_token=claimed.receipt_token, received_at=t0,
+                            payload_hash=None, local_record_version=None)
+    await store.mark_completed(job_id="j5", gateway_id="gw-1", now=t0 + timedelta(minutes=1))
     assert (await client.get(URL, headers=viewer)).json()["counts"]["total"] == 0
 
 

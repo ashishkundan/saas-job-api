@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 import httpx
 
-from conftest import ADMIN_TOKEN, job_body, make_test_settings, seed_fixture_tenant_and_target
+from conftest import ADMIN_TOKEN, empty_test_database, job_body, make_test_settings, seed_fixture_tenant_and_target
 from saas_job_api.identity import GatewayIdentity
 from saas_job_api.main import create_app
 
@@ -41,6 +41,7 @@ class _Lab:
 
 
 async def _with_lab(test) -> None:
+    await empty_test_database()
     app = create_app(
         settings=make_test_settings(
             gateway_tokens_json=json.dumps({TOKEN_A: GATEWAY_A, TOKEN_B: GATEWAY_B, TOKEN_NONE: GATEWAY_NONE}),
