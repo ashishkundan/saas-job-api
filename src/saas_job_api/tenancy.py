@@ -35,6 +35,8 @@ class Tenant:
     name: str
     created_at: datetime
     is_active: bool = True
+    # Subscription plan (plans.py): "trial", "standard" or "enterprise".
+    plan: str = "trial"
 
 
 @dataclass(slots=True)
