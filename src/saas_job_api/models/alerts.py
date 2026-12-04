@@ -46,6 +46,28 @@ class AlertScan(BaseModel):
     plugin_error_code: str | None = Field(alias="pluginErrorCode")
 
 
+class AlertHandlingInfo(BaseModel):
+    """Who acknowledged or snoozed the alert, and until when."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    action: Literal["acknowledged", "snoozed"]
+    until: datetime | None = None
+    note: str | None = None
+    by: str
+    by_name: str | None = Field(default=None, alias="byName")
+    at: datetime
+
+
+class HandleAlertRequest(BaseModel):
+    """Acknowledge (no date) or snooze until a date. The note says why."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    until: datetime | None = None
+    note: str | None = Field(default=None, max_length=500)
+
+
 class Alert(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -58,6 +80,9 @@ class Alert(BaseModel):
     since: datetime | None = None
     certificate: AlertCertificate | None = None
     scan: AlertScan | None = None
+    # Set while someone has acknowledged or snoozed it; such alerts are not
+    # counted in the totals, but are still listed.
+    handled: AlertHandlingInfo | None = None
 
 
 class AlertCounts(BaseModel):
@@ -67,6 +92,8 @@ class AlertCounts(BaseModel):
     high: int = 0
     medium: int = 0
     total: int = 0
+    # Acknowledged or snoozed: listed, but not in the numbers above.
+    handled: int = 0
 
 
 class TenantAlerts(BaseModel):

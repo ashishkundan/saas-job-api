@@ -39,6 +39,7 @@ from .registration_store_postgres import PostgresRegistrationStore
 from .routers import admin, admin_auth, alerts, audit, certificates, diagnostics, gateway, gateway_config, gateways, heartbeat, plugins, registration, results, scan_history, schedules, subscription, targets, tenants, users
 from .schedule_store_memory import MemoryScheduleStore
 from .schedule_store_postgres import PostgresScheduleStore
+from .alert_handling_store import MemoryAlertHandlingStore, PostgresAlertHandlingStore
 from .store import create_store, close_store, new_job_id, new_correlation_id
 from .plugin_store_memory import MemoryPluginStore
 from .plugin_store_postgres import PostgresPluginStore
@@ -131,6 +132,7 @@ def create_app(*, settings: Settings | None = None, clock: Clock | None = None) 
             app.state.audit_store = PostgresAuditLogStore(pool)
             app.state.gateway_operational_config_store = PostgresGatewayOperationalConfigStore(pool)
             app.state.gateway_store = PostgresGatewayStore(pool)
+            app.state.alert_handling_store = PostgresAlertHandlingStore(pool)
         else:
             app.state.registration_store = MemoryRegistrationStore()
             app.state.rbac_store = MemoryRbacStore()
@@ -143,6 +145,7 @@ def create_app(*, settings: Settings | None = None, clock: Clock | None = None) 
             app.state.audit_store = MemoryAuditLogStore()
             app.state.gateway_operational_config_store = MemoryGatewayOperationalConfigStore()
             app.state.gateway_store = MemoryGatewayStore()
+            app.state.alert_handling_store = MemoryAlertHandlingStore()
 
         app.state.registry_issuer = (
             AzureAcrTokenIssuer(
