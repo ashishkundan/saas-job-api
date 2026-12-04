@@ -43,7 +43,7 @@ async def test_certificate_alerts_by_severity(app, client, clock) -> None:
 
     body = (await client.get(URL, headers=viewer)).json()
     assert body["tenantId"] == TEST_TENANT_ID
-    assert body["counts"] == {"critical": 1, "high": 1, "medium": 1, "total": 3}
+    assert body["counts"] == {"critical": 1, "high": 1, "medium": 1, "total": 3, "handled": 0}
     kinds = [(a["kind"], a["severity"], a["certificate"]["fingerprint"]) for a in body["alerts"]]
     assert kinds == [
         ("certificate_expired", "critical", "gone"),
@@ -71,7 +71,7 @@ async def test_failed_scan_alert_until_a_later_scan_completes(app, client, clock
     await app.state.store.seed(job("j5", t0 - timedelta(minutes=5), target_id=TEST_TARGET_ID))
 
     body = (await client.get(URL, headers=viewer)).json()
-    assert body["counts"] == {"critical": 0, "high": 1, "medium": 0, "total": 1}
+    assert body["counts"] == {"critical": 0, "high": 1, "medium": 0, "total": 1, "handled": 0}
     [alert] = body["alerts"]
     assert alert["alertId"] == f"scan:{TEST_TARGET_ID}" and alert["kind"] == "scan_failed" and alert["severity"] == "high"
     s = alert["scan"]
@@ -108,8 +108,8 @@ async def test_summary_counts_per_customer_and_access(app, client, clock) -> Non
     platform = await login(app, client, "plat", AdminRole.PLATFORM_ADMIN, None)
     summary = (await client.get(SUMMARY, headers=platform)).json()
     by_id = {s["tenantId"]: s["counts"] for s in summary}
-    assert by_id[TEST_TENANT_ID] == {"critical": 1, "high": 0, "medium": 0, "total": 1}
-    assert by_id["tenant-b"] == {"critical": 0, "high": 0, "medium": 2, "total": 2}
+    assert by_id[TEST_TENANT_ID] == {"critical": 1, "high": 0, "medium": 0, "total": 1, "handled": 0}
+    assert by_id["tenant-b"] == {"critical": 0, "high": 0, "medium": 2, "total": 2, "handled": 0}
 
     viewer = await login(app, client, "viewer", AdminRole.TENANT_VIEWER, TEST_TENANT_ID)
     mine = (await client.get(SUMMARY, headers=viewer)).json()
