@@ -89,7 +89,7 @@ async def test_submit_result_does_not_duplicate_inventory_rows(client, admin_hea
     await client.post(f"/gateway/v1/jobs/{job_id}/results", json=payload, headers=gateway_headers)
     await client.post(f"/gateway/v1/jobs/{job_id}/results", json=payload, headers=gateway_headers)
 
-    records = list(app.state.inventory_store._records.values())
+    records = await app.state.inventory_store.list_by_tenant(TEST_TENANT_ID, limit=100)
     assert len([r for r in records if r.job_id == job_id]) == 1
 
 
