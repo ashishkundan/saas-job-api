@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from datetime import datetime
+from typing import Any
 
 from .domain import JobHistoryEntry, JobRecord
 from .time_provider import Clock
@@ -137,20 +138,23 @@ class JobStoreBase(ABC):
         pass
 
     @abstractmethod
-    async def mark_completed(self, *, job_id: str, gateway_id: str, now: datetime) -> JobRecord:
+    async def mark_completed(
+        self, *, job_id: str, gateway_id: str, now: datetime, run_steps: list[dict[str, Any]] | None = None,
+    ) -> JobRecord:
         """Transition an ACKNOWLEDGED job to COMPLETED once its result has
         been durably recorded (Phase 2.6). Idempotent: calling this again
         for an already-COMPLETED job is a no-op, matching the results
         endpoint's own dedupe semantics - a retried submission must be
         able to call this again safely. Raises ConflictError if gateway_id
         doesn't match the job's ack_gateway_id (mirrors acknowledge()'s
-        own binding check), or NotFoundError for an unknown job_id."""
+        own binding check), or NotFoundError for an unknown job_id.
+        run_steps (the gateway's run log) is stored on the transition only."""
         pass
 
     @abstractmethod
     async def mark_failed(
         self, *, job_id: str, gateway_id: str, failure_code: str, failure_reason: str | None, now: datetime,
-        plugin_error_code: str | None = None,
+        plugin_error_code: str | None = None, run_steps: list[dict[str, Any]] | None = None,
     ) -> JobRecord:
         """Transition an ACKNOWLEDGED job to FAILED when the gateway that
         acknowledged it reports a terminal failure. Idempotent for that

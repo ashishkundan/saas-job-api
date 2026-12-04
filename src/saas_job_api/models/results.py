@@ -23,6 +23,50 @@ class CertificateRecordRequest(BaseModel):
     fingerprint: str
 
 
+RunStepName = Literal[
+    "received",  # the gateway took the job
+    "target_checked",  # the target is inside the customer's allowed ranges
+    "plugin_verified",  # signature, digest and version checked
+    "sandbox_started",  # the plugin container started
+    "plugin_finished",  # the plugin ended and its output was valid
+    "plugin_failed",  # the plugin or a check before it failed
+    "timed_out",  # the container ran past its time limit
+    "sandbox_removed",  # the container and its network are gone
+    "retry_scheduled",  # this attempt failed; the gateway will try again
+    "result_saved",  # the result is saved on the gateway, waiting to be sent
+    "gave_up",  # no more attempts: the job is reported as failed
+]
+
+RUN_STEPS_MAX = 50
+
+
+class RunStep(BaseModel):
+    """One step of the gateway's run log. Identifiers, numbers and times
+    only, never free text: a plugin's or target's messages may carry host
+    details or secrets, and they stay on the customer's site."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    at: datetime
+    step: RunStepName
+    plugin: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
+    version: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$")
+    image_digest: str | None = Field(default=None, alias="imageDigest", pattern=r"^sha256:[0-9a-f]{64}$")
+    trust: Literal["tuf", "tuf-cached", "signed-manifest"] | None = None
+    duration_ms: int | None = Field(default=None, alias="durationMs", ge=0, le=86_400_000)
+    records: int | None = Field(default=None, ge=0, le=1_000_000)
+    attempt: int | None = Field(default=None, ge=1, le=1000)
+    error_code: str | None = Field(default=None, alias="errorCode", pattern=r"^[A-Za-z0-9_.:-]{1,64}$")
+    plugin_error_code: str | None = Field(default=None, alias="pluginErrorCode", pattern=r"^[A-Z][A-Z0-9_]{0,47}$")
+
+
+def run_steps_for_storage(steps: list[RunStep] | None) -> list[dict[str, object]] | None:
+    """The run log as stored with the job (camelCase, empty fields left out)."""
+    if steps is None:
+        return None
+    return [s.model_dump(mode="json", by_alias=True, exclude_none=True) for s in steps]
+
+
 class SubmitResultRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -40,6 +84,8 @@ class SubmitResultRequest(BaseModel):
     # a hand-installed "signed-manifest"). Optional for older gateways.
     plugin_image_digest: str | None = Field(default=None, alias="pluginImageDigest", pattern=r"^sha256:[0-9a-f]{64}$")
     plugin_trust: Literal["tuf", "tuf-cached", "signed-manifest"] | None = Field(default=None, alias="pluginTrust")
+    # The gateway's step-by-step run log for this job. Optional for older gateways.
+    run_steps: list[RunStep] | None = Field(default=None, alias="runSteps", max_length=RUN_STEPS_MAX)
 
 
 class SubmitResultResponse(BaseModel):
@@ -64,6 +110,7 @@ class ReportFailedRequest(BaseModel):
     reason: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.:-]{1,100}$")
     # Why the plugin itself says it failed (gateway plugin error codes, e.g. ACCESS_DENIED).
     plugin_error_code: str | None = Field(default=None, alias="pluginErrorCode", pattern=r"^[A-Z][A-Z0-9_]{0,47}$")
+    run_steps: list[RunStep] | None = Field(default=None, alias="runSteps", max_length=RUN_STEPS_MAX)
 
 
 class ReportInterruptedRequest(BaseModel):

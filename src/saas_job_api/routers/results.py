@@ -21,7 +21,13 @@ from ..auth import authenticated_gateway
 from ..domain import JobState
 from ..errors import BadRequestError, NotFoundError
 from ..inventory_store_base import InventoryStoreBase
-from ..models.results import ReportFailedRequest, ReportInterruptedRequest, SubmitResultRequest, SubmitResultResponse
+from ..models.results import (
+    ReportFailedRequest,
+    ReportInterruptedRequest,
+    SubmitResultRequest,
+    SubmitResultResponse,
+    run_steps_for_storage,
+)
 from ..store_base import JobStoreBase
 from ..time_provider import Clock
 
@@ -75,7 +81,9 @@ async def submit_result(
     # on a retried submission). Doing this before writing to the inventory
     # store means a rejected/stale submission never leaves a phantom
     # inventory row behind for a job it no longer owns.
-    await job_store.mark_completed(job_id=job_id, gateway_id=gateway_id, now=now)
+    await job_store.mark_completed(
+        job_id=job_id, gateway_id=gateway_id, now=now, run_steps=run_steps_for_storage(body.run_steps),
+    )
 
     outcome = await inventory_store.submit_result(
         job_id=job_id,
@@ -147,6 +155,7 @@ async def report_failed(
     job = await job_store.mark_failed(
         job_id=job_id, gateway_id=gateway_id, failure_code=body.error_code,
         failure_reason=body.reason, now=clock.now(), plugin_error_code=body.plugin_error_code,
+        run_steps=run_steps_for_storage(body.run_steps),
     )
 
     if first_report:

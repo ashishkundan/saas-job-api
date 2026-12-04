@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -39,3 +39,6 @@ class ScanHistoryItem(BaseModel):
     failure_code: str | None = Field(alias="failureCode")
     failure_reason: str | None = Field(alias="failureReason")
     plugin_error_code: str | None = Field(alias="pluginErrorCode")
+    # What the gateway did, step by step, as it reported with the result or
+    # failure (identifiers only). None for older gateways and unfinished scans.
+    run_steps: list[dict[str, Any]] | None = Field(default=None, alias="runSteps")
