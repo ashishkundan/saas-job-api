@@ -45,6 +45,11 @@ class InventoryStoreBase(ABC):
         result are absent."""
 
     @abstractmethod
+    async def records_by_plugins(self, tenant_id: str, plugin_ids: list[str], *, limit: int) -> list[CertificateRecord]:
+        """One customer's records from the given plugins only (e.g. the
+        diagnostic net-probe), newest first, at most `limit` records."""
+
+    @abstractmethod
     async def list_by_tenant(self, tenant_id: str, *, limit: int) -> list[CertificateRecord]:
         """Certificate inventory for one tenant - the cross-tenant
         isolation boundary later exit criteria check against."""

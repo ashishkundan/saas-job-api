@@ -137,6 +137,19 @@ class PostgresInventoryStore(InventoryStoreBase):
             )
         return {row["job_id"]: row["n"] for row in rows}
 
+    async def records_by_plugins(self, tenant_id: str, plugin_ids: list[str], *, limit: int) -> list[CertificateRecord]:
+        if not plugin_ids:
+            return []
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT * FROM certificate_records WHERE tenant_id = $1 AND plugin_id = ANY($2::text[]) "
+                "ORDER BY received_at DESC, job_id DESC LIMIT $3",
+                tenant_id,
+                plugin_ids,
+                limit,
+            )
+        return [self._row_to_record(row) for row in rows]
+
     async def list_by_tenant(self, tenant_id: str, *, limit: int) -> list[CertificateRecord]:
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
