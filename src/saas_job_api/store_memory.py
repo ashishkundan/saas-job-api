@@ -220,7 +220,9 @@ class MemoryJobStore(JobStoreBase):
             self._interrupted_attempts.add(key)
             return job
 
-    async def mark_completed(self, *, job_id: str, gateway_id: str, now: datetime) -> JobRecord:
+    async def mark_completed(
+        self, *, job_id: str, gateway_id: str, now: datetime, run_steps: list[dict[str, Any]] | None = None,
+    ) -> JobRecord:
         async with self._lock:
             job = self._jobs.get(job_id)
             if job is None:
@@ -230,12 +232,13 @@ class MemoryJobStore(JobStoreBase):
             if job.ack_gateway_id != gateway_id:
                 raise ConflictError("gateway/job binding mismatch")
             job.state = JobState.COMPLETED
+            job.run_steps = run_steps
             self._completed_at[job_id] = now
             return job
 
     async def mark_failed(
         self, *, job_id: str, gateway_id: str, failure_code: str, failure_reason: str | None, now: datetime,
-        plugin_error_code: str | None = None,
+        plugin_error_code: str | None = None, run_steps: list[dict[str, Any]] | None = None,
     ) -> JobRecord:
         async with self._lock:
             job = self._jobs.get(job_id)
@@ -252,4 +255,5 @@ class MemoryJobStore(JobStoreBase):
             job.failure_reason = failure_reason
             job.failed_at = now
             job.plugin_error_code = plugin_error_code
+            job.run_steps = run_steps
             return job

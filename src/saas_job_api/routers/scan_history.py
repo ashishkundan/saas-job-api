@@ -83,6 +83,7 @@ async def scan_history(
                 failureCode=e.failure_code,
                 failureReason=e.failure_reason,
                 pluginErrorCode=e.plugin_error_code,
+                runSteps=e.run_steps,
             )
         )
     return items

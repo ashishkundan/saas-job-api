@@ -261,7 +261,9 @@ class PostgresJobStore(JobStoreBase):
                 updated_row = await conn.fetchrow("SELECT * FROM jobs WHERE job_id = $1", job_id)
         return self._row_to_record(updated_row)
 
-    async def mark_completed(self, *, job_id: str, gateway_id: str, now: datetime) -> JobRecord:
+    async def mark_completed(
+        self, *, job_id: str, gateway_id: str, now: datetime, run_steps: list[dict[str, Any]] | None = None,
+    ) -> JobRecord:
         async with self.pool.acquire() as conn:
             async with conn.transaction():
                 row = await conn.fetchrow("SELECT * FROM jobs WHERE job_id = $1 FOR UPDATE", job_id)
@@ -273,16 +275,17 @@ class PostgresJobStore(JobStoreBase):
                     raise ConflictError("gateway/job binding mismatch")
 
                 await conn.execute(
-                    "UPDATE jobs SET state = 'COMPLETED', updated_at = $1 WHERE job_id = $2",
+                    "UPDATE jobs SET state = 'COMPLETED', updated_at = $1, run_steps = $3 WHERE job_id = $2",
                     now,
                     job_id,
+                    _steps_json(run_steps),
                 )
                 updated_row = await conn.fetchrow("SELECT * FROM jobs WHERE job_id = $1", job_id)
         return self._row_to_record(updated_row)
 
     async def mark_failed(
         self, *, job_id: str, gateway_id: str, failure_code: str, failure_reason: str | None, now: datetime,
-        plugin_error_code: str | None = None,
+        plugin_error_code: str | None = None, run_steps: list[dict[str, Any]] | None = None,
     ) -> JobRecord:
         async with self.pool.acquire() as conn:
             async with conn.transaction():
@@ -297,8 +300,8 @@ class PostgresJobStore(JobStoreBase):
                     raise ConflictError(f"job is {row['state']}, not ACKNOWLEDGED")
                 updated_row = await conn.fetchrow(
                     "UPDATE jobs SET state = 'FAILED', failure_code = $1, failure_reason = $2, failed_at = $3, "
-                    "plugin_error_code = $5, updated_at = $3 WHERE job_id = $4 RETURNING *",
-                    failure_code, failure_reason, now, job_id, plugin_error_code,
+                    "plugin_error_code = $5, run_steps = $6, updated_at = $3 WHERE job_id = $4 RETURNING *",
+                    failure_code, failure_reason, now, job_id, plugin_error_code, _steps_json(run_steps),
                 )
         return self._row_to_record(updated_row)
 
@@ -329,7 +332,13 @@ class PostgresJobStore(JobStoreBase):
             failure_reason=row["failure_reason"],
             failed_at=row["failed_at"],
             plugin_error_code=row["plugin_error_code"],
+            run_steps=json.loads(row["run_steps"]) if row.get("run_steps") else None,
             acknowledged_receipts=set(
                 tuple(pair) for pair in json.loads(row["acknowledged_receipts"])
             ),
         )
+
+
+def _steps_json(run_steps: list[dict[str, Any]] | None) -> str | None:
+    """The run log as stored in jobs.run_steps (JSON text, like payload), or NULL."""
+    return json.dumps(run_steps) if run_steps is not None else None

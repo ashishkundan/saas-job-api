@@ -56,6 +56,8 @@ class JobHistoryEntry:
     failure_code: str | None
     failure_reason: str | None
     plugin_error_code: str | None
+    # The gateway's step-by-step run log (identifiers only), or None.
+    run_steps: list[dict[str, Any]] | None = None
 
 
 def history_entry(job: JobRecord, *, requested_at: datetime, finished_at: datetime | None) -> JobHistoryEntry:
@@ -77,6 +79,7 @@ def history_entry(job: JobRecord, *, requested_at: datetime, finished_at: dateti
         failure_code=job.failure_code,
         failure_reason=job.failure_reason,
         plugin_error_code=job.plugin_error_code,
+        run_steps=job.run_steps,
     )
 
 
@@ -118,6 +121,9 @@ class JobRecord:
     # The plugin's own classification (e.g. ACCESS_DENIED, TARGET_UNREACHABLE),
     # when the plugin gave one; the gateway validates it against its fixed list.
     plugin_error_code: str | None = None
+    # What the gateway did during the run, as it reported with the result or
+    # failure: [{"at": ISO time, "step": name, ...identifiers}]. None if not sent.
+    run_steps: list[dict[str, Any]] | None = None
 
     def is_eligible(self, now: datetime) -> bool:
         if self.state == JobState.AVAILABLE:
