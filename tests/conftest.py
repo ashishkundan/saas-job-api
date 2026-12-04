@@ -85,8 +85,31 @@ def clock() -> FakeClock:
     return FakeClock()
 
 
+async def empty_test_database() -> None:
+    """With SAAS_JOB_API_TEST_DATABASE_URL set (CI's second run), every test
+    gets the same shared Postgres; empty every table first so one test's rows
+    (users, tenants, jobs...) never collide with the next test's. Keeps the
+    schema (alembic_version included). No-op for the in-memory run."""
+    url = os.environ.get("SAAS_JOB_API_TEST_DATABASE_URL")
+    if not url:
+        return
+    import asyncpg
+
+    conn = await asyncpg.connect(url)
+    try:
+        tables = await conn.fetch(
+            "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'alembic_version'"
+        )
+        if tables:
+            names = ", ".join(f'"{t["tablename"]}"' for t in tables)
+            await conn.execute(f"TRUNCATE {names} RESTART IDENTITY CASCADE")
+    finally:
+        await conn.close()
+
+
 @pytest.fixture
 async def app(clock: FakeClock):
+    await empty_test_database()
     app = create_app(settings=make_test_settings(), clock=clock)
     # httpx.ASGITransport in this environment does not run ASGI lifespan hooks,
     # so tests must trigger startup/shutdown explicitly.
