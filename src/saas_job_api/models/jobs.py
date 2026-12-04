@@ -21,10 +21,13 @@ class ScanHistoryItem(BaseModel):
     port: int | None = None
     plugin_ref: str | None = Field(alias="pluginRef")
     plugin_version: str | None = Field(alias="pluginVersion")
-    # "schedule" (made by a schedule) or "manual" (Scan now / API).
+    # "schedule": made by a schedule (the portal's Scan now also runs the
+    # schedule early); "manual": created directly through the API.
     trigger: Literal["schedule", "manual"]
     state: ScanState
     requested_at: datetime = Field(alias="requestedAt")
+    # When a gateway picked the scan up (acknowledged it).
+    started_at: datetime | None = Field(alias="startedAt")
     finished_at: datetime | None = Field(alias="finishedAt")
     # Times the job was handed to a gateway (more than 1 = it was retried).
     attempts: int

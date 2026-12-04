@@ -44,6 +44,8 @@ class JobHistoryEntry:
     job_type: str
     state: JobState
     requested_at: datetime
+    # When the gateway acknowledged it (the scan started); None until then.
+    started_at: datetime | None
     # When the job reached COMPLETED/FAILED/CANCELLED; None while unfinished.
     finished_at: datetime | None
     # Set when a schedule created the job; None for "Scan now".
@@ -66,6 +68,7 @@ def history_entry(job: JobRecord, *, requested_at: datetime, finished_at: dateti
         job_type=job.job_type,
         state=job.state,
         requested_at=requested_at,
+        started_at=job.ack_received_at,
         finished_at=finished_at if terminal else None,
         schedule_id=payload.get("scheduleId") if isinstance(payload.get("scheduleId"), str) else None,
         plugin_version=payload.get("pluginVersion") if isinstance(payload.get("pluginVersion"), str) else None,

@@ -75,6 +75,7 @@ async def scan_history(
                 trigger="schedule" if e.schedule_id else "manual",
                 state=e.state.value,
                 requestedAt=e.requested_at,
+                startedAt=e.started_at,
                 finishedAt=e.finished_at,
                 attempts=e.delivery_attempts,
                 gatewayId=e.gateway_id,

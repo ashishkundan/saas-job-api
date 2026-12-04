@@ -32,6 +32,7 @@ async def acknowledged(app, record: JobRecord) -> JobRecord:
     await app.state.store.seed(record)
     record.state = JobState.ACKNOWLEDGED
     record.ack_gateway_id = "gw-1"
+    record.ack_received_at = record.scheduled_at + timedelta(seconds=30)
     record.delivery_attempts = 1
     return record
 
@@ -76,6 +77,7 @@ async def test_history_newest_first_with_outcomes(app, client, clock) -> None:
 
     assert ok["state"] == "COMPLETED" and ok["trigger"] == "schedule" and ok["records"] == 2
     assert ok["pluginVersion"] == "1.2" and ok["finishedAt"] is not None
+    assert ok["startedAt"] is not None and waiting["startedAt"] is None
     assert ok["targetId"] == TEST_TARGET_ID and ok["host"] is not None and ok["pluginRef"] == "tls-scanner"
 
 
