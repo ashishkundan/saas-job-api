@@ -38,6 +38,14 @@ class MemoryTenantStore(TenantStoreBase):
             tenant.name = name
             return tenant
 
+    async def set_plan(self, tenant_id: str, plan: str) -> Tenant:
+        async with self._lock:
+            tenant = self._tenants.get(tenant_id)
+            if tenant is None:
+                raise NotFoundError(f"tenant not found: {tenant_id}")
+            tenant.plan = plan
+            return tenant
+
     async def delete(self, tenant_id: str) -> None:
         async with self._lock:
             if tenant_id not in self._tenants:

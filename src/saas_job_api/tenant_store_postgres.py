@@ -18,11 +18,12 @@ class PostgresTenantStore(TenantStoreBase):
         async with self.pool.acquire() as conn:
             try:
                 await conn.execute(
-                    "INSERT INTO tenants (tenant_id, name, created_at, is_active) VALUES ($1, $2, $3, $4)",
+                    "INSERT INTO tenants (tenant_id, name, created_at, is_active, plan) VALUES ($1, $2, $3, $4, $5)",
                     tenant.tenant_id,
                     tenant.name,
                     tenant.created_at,
                     tenant.is_active,
+                    tenant.plan,
                 )
             except asyncpg.UniqueViolationError:
                 raise ValueError(f"tenant_id already exists: {tenant.tenant_id}")
@@ -47,6 +48,13 @@ class PostgresTenantStore(TenantStoreBase):
             raise NotFoundError(f"tenant not found: {tenant_id}")
         return self._row_to_tenant(row)
 
+    async def set_plan(self, tenant_id: str, plan: str) -> Tenant:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow("UPDATE tenants SET plan = $2 WHERE tenant_id = $1 RETURNING *", tenant_id, plan)
+        if row is None:
+            raise NotFoundError(f"tenant not found: {tenant_id}")
+        return self._row_to_tenant(row)
+
     async def delete(self, tenant_id: str) -> None:
         async with self.pool.acquire() as conn:
             result = await conn.execute("DELETE FROM tenants WHERE tenant_id = $1", tenant_id)
@@ -60,4 +68,5 @@ class PostgresTenantStore(TenantStoreBase):
             name=row["name"],
             created_at=row["created_at"],
             is_active=row["is_active"],
+            plan=row["plan"],
         )
