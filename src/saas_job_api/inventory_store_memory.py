@@ -72,6 +72,15 @@ class MemoryInventoryStore(InventoryStoreBase):
                 latest[r.target_id] = key
         return [r for r in mine if (r.received_at, r.job_id, r.attempt_token) == latest[r.target_id]]
 
+    async def result_counts(self, job_ids: list[str]) -> dict[str, int]:
+        wanted = set(job_ids)
+        counts: dict[str, int] = {}
+        async with self._lock:
+            for (job_id, _), count in self._markers.items():
+                if job_id in wanted:
+                    counts[job_id] = max(count, counts.get(job_id, 0))
+        return counts
+
     async def list_by_tenant(self, tenant_id: str, *, limit: int) -> list[CertificateRecord]:
         async with self._lock:
             matches = [r for r in self._records.values() if r.tenant_id == tenant_id]

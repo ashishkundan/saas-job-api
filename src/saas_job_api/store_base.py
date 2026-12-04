@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from datetime import datetime
 
-from .domain import JobRecord
+from .domain import JobHistoryEntry, JobRecord
 from .time_provider import Clock
 
 
@@ -26,6 +26,13 @@ class JobStoreBase(ABC):
     async def list_all(self) -> list[JobRecord]:
         """Return all job records in any state."""
         pass
+
+    @abstractmethod
+    async def list_history(
+        self, *, tenant_id: str, target_id: str | None = None, limit: int = 50
+    ) -> list[JobHistoryEntry]:
+        """A tenant's jobs, newest first (optionally one target's), at most
+        `limit` of them."""
 
     @abstractmethod
     async def get(self, job_id: str) -> JobRecord | None:

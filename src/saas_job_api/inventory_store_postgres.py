@@ -126,6 +126,17 @@ class PostgresInventoryStore(InventoryStoreBase):
             )
         return [self._row_to_record(row) for row in rows]
 
+    async def result_counts(self, job_ids: list[str]) -> dict[str, int]:
+        if not job_ids:
+            return {}
+        # job_results' primary key starts with job_id, so this is an index lookup.
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT job_id, MAX(record_count) AS n FROM job_results WHERE job_id = ANY($1::text[]) GROUP BY job_id",
+                job_ids,
+            )
+        return {row["job_id"]: row["n"] for row in rows}
+
     async def list_by_tenant(self, tenant_id: str, *, limit: int) -> list[CertificateRecord]:
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
