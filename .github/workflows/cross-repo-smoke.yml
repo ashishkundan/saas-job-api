@@ -40,6 +40,11 @@ jobs:
           # once Core-plugin merges to main.
           ref: Core-plugin
           path: certificate-discovery-engine
+          # The repository is private and this workflow's GITHUB_TOKEN only
+          # reads saas-job-api ("Repository not found" otherwise). Secret
+          # CDE_READ_TOKEN: fine-grained token, certificate-discovery-engine
+          # only, Contents: read-only.
+          token: ${{ secrets.CDE_READ_TOKEN }}
 
       - uses: actions/setup-python@v5
         with:
