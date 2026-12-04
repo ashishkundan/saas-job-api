@@ -81,6 +81,13 @@ class MemoryInventoryStore(InventoryStoreBase):
                     counts[job_id] = max(count, counts.get(job_id, 0))
         return counts
 
+    async def records_by_plugins(self, tenant_id: str, plugin_ids: list[str], *, limit: int) -> list[CertificateRecord]:
+        wanted = set(plugin_ids)
+        async with self._lock:
+            matches = [r for r in self._records.values() if r.tenant_id == tenant_id and r.plugin_id in wanted]
+        matches.sort(key=lambda r: (r.received_at, r.job_id), reverse=True)
+        return matches[: max(limit, 0)]
+
     async def list_by_tenant(self, tenant_id: str, *, limit: int) -> list[CertificateRecord]:
         async with self._lock:
             matches = [r for r in self._records.values() if r.tenant_id == tenant_id]
