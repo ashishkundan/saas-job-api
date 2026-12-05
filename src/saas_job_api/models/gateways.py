@@ -102,6 +102,23 @@ class GatewayCreatedResponse(GatewayResponse):
     api_token: str = Field(alias="apiToken")
 
 
+class GatewayBundleResponse(BaseModel):
+    """The current gateway installation bundle, with links that work for
+    15 minutes (the browser downloads straight from private storage)."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    version: str
+    file_name: str = Field(alias="fileName")
+    size_bytes: int = Field(alias="sizeBytes")
+    sha256: str
+    published_at: str | None = Field(default=None, alias="publishedAt")
+    url: str
+    checksum_file_name: str = Field(alias="checksumFileName")
+    checksum_url: str = Field(alias="checksumUrl")
+    link_expires_at: str = Field(alias="linkExpiresAt")
+
+
 class GatewayEnrolmentResponse(BaseModel):
     """An enrolment file for `cv360-gateway install` / `re-enrol`. The
     passphrase is shown once and must reach the customer separately from

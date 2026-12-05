@@ -59,6 +59,9 @@ param corsAllowOrigins string = ''
 @description('Anchored regex of extra allowed browser origins (e.g. the portal pull-request previews). Empty: none.')
 param corsAllowOriginRegex string = ''
 
+@description('Principal id of the gateway-bundle release workflow identity (uploads bundles). Empty: none yet.')
+param bundlePublisherPrincipalId string = ''
+
 var names = {
   network: 'rg-cv360-network-${env}'
   data: 'rg-cv360-data-${env}'
@@ -125,6 +128,18 @@ module security 'modules/security.bicep' = {
   }
 }
 
+// Gateway installation bundles for portal downloads (private storage).
+module bundles 'modules/bundles.bicep' = {
+  name: 'cv360-bundles'
+  scope: resourceGroup(names.app)
+  params: {
+    env: env
+    location: location
+    apiPrincipalId: security.outputs.apiIdentityPrincipalId
+    publisherPrincipalId: bundlePublisherPrincipalId
+  }
+}
+
 module app 'modules/app.bicep' = {
   name: 'cv360-app'
   scope: resourceGroup(names.app)
@@ -144,10 +159,12 @@ module app 'modules/app.bicep' = {
     maxReplicas: maxReplicas
     corsAllowOrigins: corsAllowOrigins
     corsAllowOriginRegex: corsAllowOriginRegex
+    bundleStorageAccount: bundles.outputs.accountName
   }
 }
 
 output apiUrl string = app.outputs.apiUrl
+output bundleStorageAccount string = bundles.outputs.accountName
 output migrationJobName string = app.outputs.migrationJobName
 output sqlJobName string = app.outputs.sqlJobName
 output postgresHost string = postgresHost
