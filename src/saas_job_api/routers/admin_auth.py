@@ -31,6 +31,19 @@ def get_clock(request: Request) -> Clock:
     return request.app.state.clock
 
 
+async def _find_principal(store: RbacStoreBase, typed: str):
+    """Usernames are not case-sensitive at sign-in. Users made in the portal
+    are stored in lower case (models/users.py), so "Jane@Acme.com" finds
+    "jane@acme.com". An exact match still wins, for older accounts (e.g. the
+    bootstrap admin) whose stored name has capitals. Spaces around the name
+    are ignored."""
+    name = typed.strip()
+    principal = await store.get_by_username(name)
+    if principal is None and name != name.lower():
+        principal = await store.get_by_username(name.lower())
+    return principal
+
+
 @router.post("/login", response_model=AdminLoginResponse)
 async def login(
     body: AdminLoginRequest,
@@ -39,7 +52,7 @@ async def login(
     clock: Clock = Depends(get_clock),
     settings: Settings = Depends(get_settings),
 ) -> AdminLoginResponse:
-    principal = await store.get_by_username(body.username)
+    principal = await _find_principal(store, body.username)
     # A disabled account gets the same 401 as a wrong password - the caller
     # learns nothing about which usernames exist or are disabled.
     if principal is None or not principal.is_active or not verify_password(body.password, principal.password_hash):
