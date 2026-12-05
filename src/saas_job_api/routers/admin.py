@@ -87,6 +87,7 @@ async def create_job(
         trace_id=body.trace_id,
         tenant_id=target.tenant_id,
         target_id=target.target_id,
+        assigned_gateway_id=target.gateway_id,
     )
     await store.seed(record)
     return {

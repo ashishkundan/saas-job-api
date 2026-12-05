@@ -75,6 +75,17 @@ class TargetCreateRequest(BaseModel):
     # Omit to follow the tenant's pinned version of the plugin.
     plugin_version: str | None = Field(default=None, alias="pluginVersion", pattern=r"^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$")
     credential_ref: str | None = Field(default=None, alias="credentialRef")
+    # The one gateway that scans this target; omit = any of the customer's
+    # gateways that runs its scan type.
+    gateway_id: str | None = Field(default=None, alias="gatewayId", max_length=100)
+
+
+class TargetUpdateRequest(BaseModel):
+    """PATCH a target: "gatewayId" ties it to one gateway (null = any)."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    gateway_id: str | None = Field(alias="gatewayId", max_length=100)
 
 
 class TargetResponse(BaseModel):
@@ -92,6 +103,7 @@ class TargetResponse(BaseModel):
     effective_plugin_version: str | None = Field(alias="effectivePluginVersion")
     credential_ref: str | None = Field(default=None, alias="credentialRef")
     created_at: datetime = Field(alias="createdAt")
+    gateway_id: str | None = Field(default=None, alias="gatewayId")
 
 
 class TargetBulkCreateRequest(BaseModel):
@@ -107,6 +119,7 @@ class TargetBulkCreateRequest(BaseModel):
     plugin_ref: str = Field(alias="pluginRef")
     plugin_version: str | None = Field(default=None, alias="pluginVersion", pattern=r"^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$")
     credential_ref: str | None = Field(default=None, alias="credentialRef")
+    gateway_id: str | None = Field(default=None, alias="gatewayId", max_length=100)
 
     @field_validator("ports")
     @classmethod

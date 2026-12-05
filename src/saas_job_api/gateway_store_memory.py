@@ -57,6 +57,14 @@ class MemoryGatewayStore(GatewayStoreBase):
             found = [replace(g) for g in self._gateways.values() if g.tenant_id == tenant_id]
         return sorted(found, key=lambda g: (g.created_at, g.gateway_id))
 
+    async def set_scan_types(self, gateway_id: str, scan_types: tuple[str, ...] | None) -> ManagedGateway | None:
+        async with self._lock:
+            gateway = self._gateways.get(gateway_id)
+            if gateway is None:
+                return None
+            gateway.scan_types = scan_types
+            return replace(gateway)
+
     async def revoke(self, gateway_id: str, *, now: datetime, revoked_by: str) -> ManagedGateway | None:
         async with self._lock:
             gateway = self._gateways.get(gateway_id)

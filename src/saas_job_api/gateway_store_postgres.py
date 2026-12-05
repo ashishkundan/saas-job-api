@@ -19,8 +19,8 @@ class PostgresGatewayStore(GatewayStoreBase):
             try:
                 await conn.execute(
                     "INSERT INTO gateways (gateway_id, tenant_id, name, created_at, created_by, token_hash, "
-                    "token_issued_at, is_active, revoked_at, revoked_by) "
-                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                    "token_issued_at, is_active, revoked_at, revoked_by, scan_types) "
+                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
                     gateway.gateway_id,
                     gateway.tenant_id,
                     gateway.name,
@@ -31,6 +31,7 @@ class PostgresGatewayStore(GatewayStoreBase):
                     gateway.is_active,
                     gateway.revoked_at,
                     gateway.revoked_by,
+                    _scan_types_text(gateway.scan_types),
                 )
             except asyncpg.UniqueViolationError:
                 raise ValueError(f"gateway_id already exists: {gateway.gateway_id}")
@@ -72,6 +73,14 @@ class PostgresGatewayStore(GatewayStoreBase):
             )
         return [self._row(row) for row in rows]
 
+    async def set_scan_types(self, gateway_id: str, scan_types: tuple[str, ...] | None) -> ManagedGateway | None:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE gateways SET scan_types = $2 WHERE gateway_id = $1 RETURNING *",
+                gateway_id, _scan_types_text(scan_types),
+            )
+        return self._row(row) if row is not None else None
+
     async def revoke(self, gateway_id: str, *, now: datetime, revoked_by: str) -> ManagedGateway | None:
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
@@ -100,4 +109,10 @@ class PostgresGatewayStore(GatewayStoreBase):
             revoked_by=row["revoked_by"],
             pending_token_hash=row["pending_token_hash"],
             pending_token_issued_at=row["pending_token_issued_at"],
+            scan_types=tuple(row["scan_types"].split(",")) if row["scan_types"] else None,
         )
+
+
+def _scan_types_text(scan_types: tuple[str, ...] | None) -> str | None:
+    """gateways.scan_types is a comma list ("tls-scanner,windows-collector"); NULL = all."""
+    return ",".join(scan_types) if scan_types is not None else None

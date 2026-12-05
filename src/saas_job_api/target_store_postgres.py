@@ -19,8 +19,8 @@ class PostgresTargetStore(TargetStoreBase):
             try:
                 await conn.execute(
                     "INSERT INTO targets "
-                    "(target_id, tenant_id, name, host, port, plugin_ref, plugin_version, credential_ref, created_at) "
-                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                    "(target_id, tenant_id, name, host, port, plugin_ref, plugin_version, credential_ref, created_at, gateway_id) "
+                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
                     target.target_id,
                     target.tenant_id,
                     target.name,
@@ -30,6 +30,7 @@ class PostgresTargetStore(TargetStoreBase):
                     target.plugin_version,
                     target.credential_ref,
                     target.created_at,
+                    target.gateway_id,
                 )
             except asyncpg.UniqueViolationError:
                 raise ValueError(f"target_id already exists: {target.target_id}")
@@ -55,6 +56,14 @@ class PostgresTargetStore(TargetStoreBase):
         if result == "DELETE 0":
             raise NotFoundError(f"target not found: {target_id}")
 
+    async def set_gateway(self, tenant_id: str, target_id: str, gateway_id: str | None) -> Target | None:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE targets SET gateway_id = $3 WHERE target_id = $1 AND tenant_id = $2 RETURNING *",
+                target_id, tenant_id, gateway_id,
+            )
+        return self._row_to_target(row) if row is not None else None
+
     async def clear_version_overrides(self, tenant_id: str, plugin_ref: str) -> int:
         async with self.pool.acquire() as conn:
             result = await conn.execute(
@@ -76,4 +85,5 @@ class PostgresTargetStore(TargetStoreBase):
             plugin_version=row["plugin_version"],
             credential_ref=row["credential_ref"],
             created_at=row["created_at"],
+            gateway_id=row["gateway_id"],
         )

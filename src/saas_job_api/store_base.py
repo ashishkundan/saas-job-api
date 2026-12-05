@@ -61,6 +61,19 @@ class JobStoreBase(ABC):
         already handed to a gateway are left to finish. Returns their ids."""
 
     @abstractmethod
+    async def reassign_waiting_for_target(self, *, tenant_id: str, target_id: str, gateway_id: str | None) -> int:
+        """Point this target's jobs still waiting for a gateway (AVAILABLE) at
+        its new gateway; jobs a gateway already holds finish where they are.
+        Returns how many changed."""
+
+    @abstractmethod
+    async def cancel_waiting_for_gateway(
+        self, *, tenant_id: str, gateway_id: str, failure_code: str, reason: str, now: datetime
+    ) -> list[str]:
+        """Cancel the AVAILABLE jobs only this gateway may claim (it was
+        revoked). Returns their ids."""
+
+    @abstractmethod
     async def set_fault(self, status_code: int, retry_after_seconds: float | None) -> None:
         """Inject a transient fault for the next poll (dev-only testing)."""
         pass

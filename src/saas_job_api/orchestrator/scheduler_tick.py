@@ -126,6 +126,7 @@ async def run_scheduler_tick(
             trace_id=None,
             tenant_id=target.tenant_id,
             target_id=target.target_id,
+            assigned_gateway_id=target.gateway_id,
         )
         await job_store.seed(record)
         created += 1

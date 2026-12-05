@@ -56,11 +56,19 @@ class Target:
     plugin_version: str | None
     created_at: datetime
     credential_ref: str | None = None
+    # The one gateway that scans this target, or None = any of the
+    # customer's gateways that runs its scan type (gateway-bound targets).
+    gateway_id: str | None = None
+
+
+def scan_job_type(plugin_ref: str) -> str:
+    """The job type that runs a scanner, e.g. "tls-scanner-scan"."""
+    return f"{plugin_ref}-scan"
 
 
 def default_job_type(target: Target) -> str:
     """The job type that runs a Target's scanner, e.g. "tls-scanner-scan"."""
-    return f"{target.plugin_ref}-scan"
+    return scan_job_type(target.plugin_ref)
 
 
 def resolve_plugin_version(target: Target, tenant_pin: str | None) -> str | None:

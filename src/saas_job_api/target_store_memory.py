@@ -38,6 +38,14 @@ class MemoryTargetStore(TargetStoreBase):
                 raise NotFoundError(f"target not found: {target_id}")
             del self._targets[target_id]
 
+    async def set_gateway(self, tenant_id: str, target_id: str, gateway_id: str | None) -> Target | None:
+        async with self._lock:
+            target = self._targets.get(target_id)
+            if target is None or target.tenant_id != tenant_id:
+                return None
+            target.gateway_id = gateway_id
+            return target
+
     async def clear_version_overrides(self, tenant_id: str, plugin_ref: str) -> int:
         async with self._lock:
             changed = [t for t in self._targets.values()

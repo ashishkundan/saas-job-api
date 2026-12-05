@@ -99,6 +99,9 @@ class JobRecord:
     # rows from before migration 010) is never handed to any gateway.
     tenant_id: str | None = None
     target_id: str | None = None
+    # Copied from the target when the job is created: only this gateway may
+    # claim it. None = any of the tenant's gateways (that runs the job type).
+    assigned_gateway_id: str | None = None
     state: JobState = JobState.AVAILABLE
 
     receipt_token: str | None = None
