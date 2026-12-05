@@ -144,13 +144,14 @@ async def test_revoked_gateway_is_locked_out_and_its_id_stays_taken(client, toke
     assert again.status_code == 200  # idempotent
 
 
-async def test_only_platform_admin_creates_or_revokes(client, tokens) -> None:
-    for who in ("cust-admin", "cust-viewer"):
+async def test_viewers_and_other_customers_cannot_create_or_revoke(client, tokens) -> None:
+    for who in ("cust-viewer", "other-admin"):
         resp = await client.post(URL, json={"name": "x"}, headers=_auth(tokens[who]))
         assert resp.status_code == 403
     await _create(client, tokens, gatewayId="gw-keep")
-    resp = await client.post(f"{URL}/gw-keep/revoke", headers=_auth(tokens["cust-admin"]))
-    assert resp.status_code == 403
+    for who in ("cust-viewer", "other-admin"):
+        resp = await client.post(f"{URL}/gw-keep/revoke", headers=_auth(tokens[who]))
+        assert resp.status_code == 403
 
 
 async def test_customers_only_see_their_own_gateways(client, tokens) -> None:

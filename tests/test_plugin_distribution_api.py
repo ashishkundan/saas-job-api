@@ -98,12 +98,12 @@ async def test_platform_admin_grants_lists_and_revokes_entitlements(app, client)
     assert "PLUGIN_ENTITLEMENT_GRANTED" in events and "PLUGIN_ENTITLEMENT_REVOKED" in events
 
 
-async def test_tenant_admin_can_list_but_not_grant(app, client) -> None:
-    tenant_admin = await _token(app, client, AdminRole.TENANT_ADMIN, TEST_TENANT_ID)
+async def test_tenant_viewer_can_list_but_not_grant(app, client) -> None:
+    viewer = await _token(app, client, AdminRole.TENANT_VIEWER, TEST_TENANT_ID)
 
-    listed = await client.get(f"/admin/v1/tenants/{TEST_TENANT_ID}/plugins", headers=tenant_admin)
+    listed = await client.get(f"/admin/v1/tenants/{TEST_TENANT_ID}/plugins", headers=viewer)
     assert listed.json()["plugins"] == ["tls-scanner"]
-    assert (await client.put(f"/admin/v1/tenants/{TEST_TENANT_ID}/plugins/windows-collector", headers=tenant_admin)).status_code == 403
+    assert (await client.put(f"/admin/v1/tenants/{TEST_TENANT_ID}/plugins/windows-collector", headers=viewer)).status_code == 403
 
 
 async def test_granting_for_an_unknown_tenant_or_bad_plugin_id_fails(app, client) -> None:

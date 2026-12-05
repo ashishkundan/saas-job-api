@@ -6,6 +6,9 @@
 * The release pipeline uploads repository files (admin token).
 * Platform admins grant/revoke per-tenant plugin entitlements; target and
   job creation (and the scheduler) only accept entitled plugins.
+* A customer admin can turn on (grant) a scan type for their own customer
+  when the customer's plan includes it. It runs the newest published
+  version; only a platform admin chooses versions or turns a type off.
 * An entitlement can carry the tenant's pinned plugin version: targets
   without their own pluginVersion run it, so a customer is upgraded,
   held back or rolled back with one call.
@@ -21,13 +24,15 @@ from ..auth import (
     authenticated_admin_principal,
     authenticated_gateway,
     require_admin_token,
+    require_any_role,
     require_role,
     require_tenant_access,
 )
-from ..errors import BadRequestError, ConflictError, NotFoundError
+from ..errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from ..identity import AdminRole
 from ..jwt_tokens import TokenClaims
 from ..models.tenancy import PluginEntitlementRequest
+from ..plans import plan_for
 from ..plugin_store_base import MAX_REPO_FILE_BYTES, PLUGIN_REF, PluginStoreBase, valid_repo_path
 from ..target_store_base import TargetStoreBase
 from ..tenant_store_base import TenantStoreBase
@@ -139,12 +144,17 @@ async def grant_entitlement(tenant_id: str, plugin_ref: str,
                             target_store: TargetStoreBase = Depends(get_target_store),
                             audit_store: AuditLogStoreBase = Depends(get_audit_store),
                             clock: Clock = Depends(get_clock),
-                            claims: TokenClaims = Depends(require_role(AdminRole.PLATFORM_ADMIN))) -> dict:
+                            claims: TokenClaims = Depends(
+                                require_any_role(AdminRole.PLATFORM_ADMIN, AdminRole.TENANT_ADMIN))) -> dict:
     """Grant (idempotent), and with a body, pin the tenant's version."""
+    require_tenant_access(claims, tenant_id)
     if not PLUGIN_REF.match(plugin_ref):
         raise BadRequestError(f"invalid plugin id {plugin_ref!r}")
-    if await tenant_store.get(tenant_id) is None:
+    tenant = await tenant_store.get(tenant_id)
+    if tenant is None:
         raise NotFoundError(f"tenant not found: {tenant_id}")
+    if claims.role != AdminRole.PLATFORM_ADMIN.value:
+        return await _self_service_grant(tenant_id, plugin_ref, tenant.plan, body, store, audit_store, clock, claims)
     pin_requested = body is not None and "version" in body.model_fields_set
     if body is not None and body.reset_target_overrides and not (pin_requested and body.version):
         raise BadRequestError("resetTargetOverrides needs a version to move the targets to")
@@ -174,6 +184,34 @@ async def grant_entitlement(tenant_id: str, plugin_ref: str,
                 resource_type="plugin", resource_id=plugin_ref, now=now,
                 detail={"previousVersion": previous, "version": body.version, "targetOverridesCleared": moved},
             )
+    return await _entitlements(store, tenant_id)
+
+
+async def _self_service_grant(tenant_id: str, plugin_ref: str, plan_id: str | None,
+                              body: PluginEntitlementRequest | None, store: PluginStoreBase,
+                              audit_store: AuditLogStoreBase, clock: Clock, claims: TokenClaims) -> dict:
+    """A customer admin turns on a scan type their plan includes, at the
+    newest published version. Turning on one that's already on changes
+    nothing (its version stays as the platform admin set it)."""
+    if body is not None and body.model_fields_set:
+        raise ForbiddenError("only the platform admin chooses scanner versions")
+    plan = plan_for(plan_id)
+    if not plan.includes(plugin_ref):
+        raise ForbiddenError(f"the {plan.name} plan doesn't include scan type {plugin_ref}")
+    pins = await store.pinned_versions(tenant_id)
+    if plugin_ref in pins:
+        return await _entitlements(store, tenant_id)
+    versions = (await store.published_versions()).get(plugin_ref)
+    if not versions:
+        raise BadRequestError(f"scan type {plugin_ref} isn't available yet")
+    now = clock.now()
+    await store.grant(tenant_id, plugin_ref, now=now)
+    await store.set_pinned_version(tenant_id, plugin_ref, versions[-1])
+    await record_audit_event(
+        audit_store, event_type="PLUGIN_ENTITLEMENT_GRANTED", actor=claims.subject, tenant_id=tenant_id,
+        resource_type="plugin", resource_id=plugin_ref, now=now,
+        detail={"version": versions[-1], "selfService": True},
+    )
     return await _entitlements(store, tenant_id)
 
 

@@ -59,8 +59,10 @@ def install_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(status_code=401, content={"error": "UNAUTHORIZED"})
 
     @app.exception_handler(ForbiddenError)
-    async def _on_forbidden(_: Request, __: ForbiddenError) -> JSONResponse:
-        return JSONResponse(status_code=403, content={"error": "FORBIDDEN"})
+    async def _on_forbidden(_: Request, exc: ForbiddenError) -> JSONResponse:
+        # A reason only where the router gives one (e.g. "not in your plan").
+        content = {"error": "FORBIDDEN", **({"detail": str(exc)} if str(exc) else {})}
+        return JSONResponse(status_code=403, content=content)
 
     @app.exception_handler(PasswordChangeRequiredError)
     async def _on_password_change_required(_: Request, __: PasswordChangeRequiredError) -> JSONResponse:

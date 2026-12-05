@@ -134,10 +134,10 @@ async def test_changing_scan_types_takes_effect_on_the_next_poll(app, client, pl
     assert resp.status_code == 200 and resp.json()["scanTypes"] is None
 
 
-async def test_only_a_platform_admin_changes_scan_types(client, plat, cust) -> None:
+async def test_the_customer_admin_can_change_scan_types_too(client, plat, cust) -> None:
     await _gateway(client, plat, "gw-a", [TEST_PLUGIN_REF])
     resp = await client.patch(f"{GATEWAYS}/gw-a", json={"scanTypes": None}, headers=cust)
-    assert resp.status_code == 403
+    assert resp.status_code == 200, resp.text
 
 
 async def test_script_and_revoked_gateways_cant_be_changed(client, plat) -> None:

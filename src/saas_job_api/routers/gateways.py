@@ -3,15 +3,17 @@
 - Anyone signed in to a customer (platform admin, customer admin, viewer)
   can list that customer's gateways with their health.
 - Each portal gateway runs the scan types chosen for it (scanTypes; null =
-  all of the customer's). A platform admin chooses them when adding the
-  gateway and can change them later (PATCH); a scan type can't be taken
-  away while targets tied to the gateway use it.
-- Only a platform admin can add a gateway (the API token is returned once,
-  only its SHA-256 is stored) or revoke one (it can never sign in again).
-- Only a platform admin can issue an enrolment file (step 8b): the
-  encrypted file `cv360-gateway install` / `re-enrol` reads, with a new API
-  token (pending until first used, so a running gateway keeps working), a
-  fresh registry login and the plugin trust root.
+  all of the customer's). They are chosen when adding the gateway and can
+  be changed later (PATCH); a scan type can't be taken away while targets
+  tied to the gateway use it.
+- A platform admin, or the customer's own admin (self-service), can add a
+  gateway (the API token is returned once, only its SHA-256 is stored),
+  change its scan types, revoke it (it can never sign in again) and issue
+  its enrolment file (step 8b): the encrypted file `cv360-gateway install`
+  / `re-enrol` reads, with a new API token (pending until first used, so a
+  running gateway keeps working), a fresh registry login and the plugin
+  trust root. A customer admin is confined to their own customer and
+  can't choose the gateway id (ids are global). Viewers only list.
 
 The list also shows gateways set up the old way, with issue-enrolment.sh
 (token in the Key Vault-backed settings), marked managedBy="script". Those
@@ -28,10 +30,10 @@ from fastapi import APIRouter, Depends, Request
 
 from ..audit import record_audit_event
 from ..audit_store_base import AuditLogStoreBase
-from ..auth import authenticated_admin_principal, get_settings, require_role, require_tenant_access
+from ..auth import authenticated_admin_principal, get_settings, require_any_role, require_tenant_access
 from ..config import Settings
 from ..enrolment import EnrolmentFieldError, create_enrolment, new_passphrase, trusted_root
-from ..errors import BadRequestError, ConflictError, NotConfiguredError, NotFoundError, UpstreamError
+from ..errors import BadRequestError, ConflictError, ForbiddenError, NotConfiguredError, NotFoundError, UpstreamError
 from ..gateway_store_base import GatewayStoreBase, ManagedGateway, hash_gateway_token
 from ..health import GatewayStatus, derive_current_status
 from ..health_store_base import HealthStoreBase
@@ -53,6 +55,9 @@ from ..tenant_store_base import TenantStoreBase
 from ..time_provider import Clock
 
 router = APIRouter(prefix="/admin/v1/tenants/{tenant_id}/gateways", tags=["gateways"])
+# Who may add, change, revoke and enrol gateways (each call also checks
+# the customer: a customer admin only reaches their own).
+_MANAGERS = require_any_role(AdminRole.PLATFORM_ADMIN, AdminRole.TENANT_ADMIN)
 logger = logging.getLogger(__name__)
 
 
@@ -183,9 +188,13 @@ async def create_gateway(
     clock: Clock = Depends(get_clock),
     settings: Settings = Depends(get_settings),
     plugin_store: PluginStoreBase = Depends(get_plugin_store),
-    claims: TokenClaims = Depends(require_role(AdminRole.PLATFORM_ADMIN)),
+    claims: TokenClaims = Depends(_MANAGERS),
 ) -> GatewayCreatedResponse:
     await _require_tenant(tenant_store, claims, tenant_id)
+    if body.gateway_id and claims.role != AdminRole.PLATFORM_ADMIN.value:
+        # Ids are global: choosing one would tell a customer which ids other
+        # customers use. Theirs is made for them.
+        raise ForbiddenError("only the platform admin chooses gateway ids; leave it blank")
     gateway_id = body.gateway_id or f"gw-{secrets.token_hex(4)}"
     if body.scan_types is not None:
         await _check_entitled(plugin_store, tenant_id, body.scan_types)
@@ -249,7 +258,7 @@ async def update_gateway(
     target_store: TargetStoreBase = Depends(get_target_store),
     clock: Clock = Depends(get_clock),
     settings: Settings = Depends(get_settings),
-    claims: TokenClaims = Depends(require_role(AdminRole.PLATFORM_ADMIN)),
+    claims: TokenClaims = Depends(_MANAGERS),
 ) -> GatewayResponse:
     """Change which scan types the gateway runs. Jobs it already holds
     finish; from its next poll it only takes jobs of the new scan types."""
@@ -302,7 +311,7 @@ async def revoke_gateway(
     clock: Clock = Depends(get_clock),
     settings: Settings = Depends(get_settings),
     job_store: JobStoreBase = Depends(get_job_store),
-    claims: TokenClaims = Depends(require_role(AdminRole.PLATFORM_ADMIN)),
+    claims: TokenClaims = Depends(_MANAGERS),
 ) -> GatewayResponse:
     """The gateway's token stops working at once and the id can't be reused.
     To replace the gateway, add a new one. Jobs waiting for this gateway
@@ -353,7 +362,7 @@ async def issue_enrolment(
     clock: Clock = Depends(get_clock),
     settings: Settings = Depends(get_settings),
     issuer: RegistryCredentialIssuer | None = Depends(get_registry_issuer),
-    claims: TokenClaims = Depends(require_role(AdminRole.PLATFORM_ADMIN)),
+    claims: TokenClaims = Depends(_MANAGERS),
 ) -> GatewayEnrolmentResponse:
     """New gateway: `install` with this file. Running gateway: `re-enrol` with
     it before its registry login expires; it keeps working until then."""
