@@ -32,8 +32,8 @@ class PostgresJobStore(JobStoreBase):
                 await conn.execute(
                     "INSERT INTO jobs (job_id, job_type, manifest_version, priority, payload, "
                     "max_attempts, state, correlation_id, trace_id, scheduled_at, "
-                    "acknowledged_receipts, created_at, updated_at, tenant_id, target_id) "
-                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13, $14)",
+                    "acknowledged_receipts, created_at, updated_at, tenant_id, target_id, assigned_gateway_id) "
+                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13, $14, $15)",
                     record.job_id,
                     record.job_type,
                     record.manifest_version,
@@ -48,6 +48,7 @@ class PostgresJobStore(JobStoreBase):
                     datetime.now(tz=None),
                     record.tenant_id,
                     record.target_id,
+                    record.assigned_gateway_id,
                 )
             except asyncpg.UniqueViolationError:
                 raise ValueError(f"job_id already exists: {record.job_id}")
@@ -110,6 +111,27 @@ class PostgresJobStore(JobStoreBase):
             )
         return [row["job_id"] for row in rows]
 
+    async def reassign_waiting_for_target(self, *, tenant_id: str, target_id: str, gateway_id: str | None) -> int:
+        async with self.pool.acquire() as conn:
+            result = await conn.execute(
+                "UPDATE jobs SET assigned_gateway_id = $3 "
+                "WHERE tenant_id = $1 AND target_id = $2 AND state = 'AVAILABLE'",
+                tenant_id, target_id, gateway_id,
+            )
+        return int(result.split()[-1])
+
+    async def cancel_waiting_for_gateway(
+        self, *, tenant_id: str, gateway_id: str, failure_code: str, reason: str, now: datetime
+    ) -> list[str]:
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "UPDATE jobs SET state = 'CANCELLED', failure_code = $3, failure_reason = $4, failed_at = $5, "
+                "updated_at = $5 WHERE tenant_id = $1 AND assigned_gateway_id = $2 AND state = 'AVAILABLE' "
+                "RETURNING job_id",
+                tenant_id, gateway_id, failure_code, reason[:100], now,
+            )
+        return [row["job_id"] for row in rows]
+
     async def set_fault(self, status_code: int, retry_after_seconds: float | None) -> None:
         """Store a transient fault (in-memory, for testing)."""
         self._pending_fault = (status_code, retry_after_seconds)
@@ -142,10 +164,11 @@ class PostgresJobStore(JobStoreBase):
                     "SELECT * FROM jobs WHERE (state = 'AVAILABLE' OR "
                     "(state = 'RESERVED' AND reservation_until <= $2)) "
                     "AND tenant_id = $3 "
+                    "AND (assigned_gateway_id IS NULL OR assigned_gateway_id = $6) "
                     "AND ($4::text[] IS NULL OR job_type = ANY($4::text[])) "
                     "AND ($5::text[] IS NULL OR manifest_version = ANY($5::text[])) "
                     "ORDER BY priority DESC, scheduled_at ASC, job_id ASC LIMIT $1 FOR UPDATE",
-                    limit, now, tenant_id, job_types, manifest_versions
+                    limit, now, tenant_id, job_types, manifest_versions, gateway_id
                 )
 
                 chosen_ids = [row["job_id"] for row in rows]
@@ -319,6 +342,7 @@ class PostgresJobStore(JobStoreBase):
             trace_id=row["trace_id"],
             tenant_id=row["tenant_id"],
             target_id=row["target_id"],
+            assigned_gateway_id=row.get("assigned_gateway_id"),
             state=JobState(row["state"]),
             receipt_token=row["receipt_token"],
             reserved_by=row["reserved_by"],

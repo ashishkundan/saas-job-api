@@ -37,6 +37,9 @@ class ManagedGateway:
     # Issued in an enrolment file; becomes the token on its first use.
     pending_token_hash: str | None = None
     pending_token_issued_at: datetime | None = None
+    # The scan types (plugin refs) this gateway runs; None = every scan type
+    # the customer has (gateways added before scan types were chosen).
+    scan_types: tuple[str, ...] | None = None
 
 
 class GatewayStoreBase(ABC):
@@ -62,6 +65,10 @@ class GatewayStoreBase(ABC):
     @abstractmethod
     async def list_by_tenant(self, tenant_id: str) -> list[ManagedGateway]:
         """A customer's gateways, active and revoked, oldest first."""
+
+    @abstractmethod
+    async def set_scan_types(self, gateway_id: str, scan_types: tuple[str, ...] | None) -> ManagedGateway | None:
+        """Change which scan types the gateway runs. None if it doesn't exist."""
 
     @abstractmethod
     async def revoke(self, gateway_id: str, *, now: datetime, revoked_by: str) -> ManagedGateway | None:

@@ -2,6 +2,10 @@
 
 - Anyone signed in to a customer (platform admin, customer admin, viewer)
   can list that customer's gateways with their health.
+- Each portal gateway runs the scan types chosen for it (scanTypes; null =
+  all of the customer's). A platform admin chooses them when adding the
+  gateway and can change them later (PATCH); a scan type can't be taken
+  away while targets tied to the gateway use it.
 - Only a platform admin can add a gateway (the API token is returned once,
   only its SHA-256 is stored) or revoke one (it can never sign in again).
 - Only a platform admin can issue an enrolment file (step 8b): the
@@ -27,13 +31,23 @@ from ..audit_store_base import AuditLogStoreBase
 from ..auth import authenticated_admin_principal, get_settings, require_role, require_tenant_access
 from ..config import Settings
 from ..enrolment import EnrolmentFieldError, create_enrolment, new_passphrase, trusted_root
-from ..errors import ConflictError, NotConfiguredError, NotFoundError, UpstreamError
+from ..errors import BadRequestError, ConflictError, NotConfiguredError, NotFoundError, UpstreamError
 from ..gateway_store_base import GatewayStoreBase, ManagedGateway, hash_gateway_token
 from ..health import GatewayStatus, derive_current_status
 from ..health_store_base import HealthStoreBase
 from ..identity import AdminRole
 from ..jwt_tokens import TokenClaims
-from ..models.gateways import GatewayCreateRequest, GatewayCreatedResponse, GatewayEnrolmentResponse, GatewayResponse
+from ..gateway_binding import targets_left_without_scanner
+from ..models.gateways import (
+    GatewayCreateRequest,
+    GatewayCreatedResponse,
+    GatewayEnrolmentResponse,
+    GatewayResponse,
+    GatewayUpdateRequest,
+)
+from ..plugin_store_base import PluginStoreBase
+from ..store_base import JobStoreBase
+from ..target_store_base import TargetStoreBase
 from ..registry_credentials import RegistryCredentialError, RegistryCredentialIssuer
 from ..tenant_store_base import TenantStoreBase
 from ..time_provider import Clock
@@ -60,6 +74,27 @@ def get_audit_store(request: Request) -> AuditLogStoreBase:
 
 def get_clock(request: Request) -> Clock:
     return request.app.state.clock
+
+
+def get_plugin_store(request: Request) -> PluginStoreBase:
+    return request.app.state.plugin_store
+
+
+def get_target_store(request: Request) -> TargetStoreBase:
+    return request.app.state.target_store
+
+
+def get_job_store(request: Request) -> JobStoreBase:
+    return request.app.state.store
+
+
+async def _check_entitled(plugin_store: PluginStoreBase, tenant_id: str, scan_types: list[str], keep: tuple[str, ...] = ()) -> None:
+    """Every new scan type must be one the customer has turned on (ones the
+    gateway already runs may stay)."""
+    pins = await plugin_store.pinned_versions(tenant_id)
+    missing = [s for s in scan_types if s not in pins and s not in keep]
+    if missing:
+        raise BadRequestError(f"the customer doesn't have scan type {missing[0]}; turn it on for the customer first")
 
 
 async def _require_tenant(tenant_store: TenantStoreBase, claims: TokenClaims, tenant_id: str) -> None:
@@ -99,6 +134,7 @@ async def _portal_response(
         status=state if gateway.is_active else "FAILED" if state != "NEVER_SEEN" else "NEVER_SEEN",
         lastHeartbeatAt=last_seen,
         gatewayVersion=version,
+        scanTypes=list(gateway.scan_types) if gateway.scan_types is not None else None,
     )
 
 
@@ -146,10 +182,13 @@ async def create_gateway(
     audit_store: AuditLogStoreBase = Depends(get_audit_store),
     clock: Clock = Depends(get_clock),
     settings: Settings = Depends(get_settings),
+    plugin_store: PluginStoreBase = Depends(get_plugin_store),
     claims: TokenClaims = Depends(require_role(AdminRole.PLATFORM_ADMIN)),
 ) -> GatewayCreatedResponse:
     await _require_tenant(tenant_store, claims, tenant_id)
     gateway_id = body.gateway_id or f"gw-{secrets.token_hex(4)}"
+    if body.scan_types is not None:
+        await _check_entitled(plugin_store, tenant_id, body.scan_types)
 
     # One gateway id means one gateway everywhere: not reused after revoking,
     # and never the id of a script-managed or certificate-registered gateway.
@@ -172,6 +211,7 @@ async def create_gateway(
         created_by=claims.subject,
         token_hash=hash_gateway_token(token),
         token_issued_at=now,
+        scan_types=tuple(body.scan_types) if body.scan_types is not None else None,
     )
     try:
         await store.create(gateway)
@@ -180,7 +220,7 @@ async def create_gateway(
 
     await record_audit_event(
         audit_store, event_type="GATEWAY_CREATED", actor=claims.subject, now=now, tenant_id=tenant_id,
-        resource_type="gateway", resource_id=gateway_id, detail={"name": gateway.name},
+        resource_type="gateway", resource_id=gateway_id, detail={"name": gateway.name, "scanTypes": body.scan_types},
     )
     return GatewayCreatedResponse(
         gatewayId=gateway_id,
@@ -192,7 +232,63 @@ async def create_gateway(
         tokenIssuedAt=now,
         status="NEVER_SEEN",
         apiToken=token,
+        scanTypes=body.scan_types,
     )
+
+
+@router.patch("/{gateway_id}", response_model=GatewayResponse)
+async def update_gateway(
+    tenant_id: str,
+    gateway_id: str,
+    body: GatewayUpdateRequest,
+    store: GatewayStoreBase = Depends(get_gateway_store),
+    health_store: HealthStoreBase = Depends(get_health_store),
+    tenant_store: TenantStoreBase = Depends(get_tenant_store),
+    audit_store: AuditLogStoreBase = Depends(get_audit_store),
+    plugin_store: PluginStoreBase = Depends(get_plugin_store),
+    target_store: TargetStoreBase = Depends(get_target_store),
+    clock: Clock = Depends(get_clock),
+    settings: Settings = Depends(get_settings),
+    claims: TokenClaims = Depends(require_role(AdminRole.PLATFORM_ADMIN)),
+) -> GatewayResponse:
+    """Change which scan types the gateway runs. Jobs it already holds
+    finish; from its next poll it only takes jobs of the new scan types."""
+    await _require_tenant(tenant_store, claims, tenant_id)
+    existing = await store.get(gateway_id)
+    if existing is None or existing.tenant_id != tenant_id:
+        if settings.gateway_tenants.get(gateway_id) == tenant_id:
+            raise ConflictError("this gateway is managed by script; it runs every scan type")
+        raise NotFoundError(f"gateway not found: {gateway_id}")
+    if not existing.is_active:
+        raise ConflictError("this gateway is revoked; add a new gateway instead")
+
+    new_types = tuple(body.scan_types) if body.scan_types is not None else None
+    if new_types is not None:
+        await _check_entitled(plugin_store, tenant_id, list(new_types), keep=existing.scan_types or ())
+        stranded = targets_left_without_scanner(
+            await target_store.list_by_tenant(tenant_id), gateway_id=gateway_id, scan_types=new_types
+        )
+        if stranded:
+            names = ", ".join(t.name for t in stranded[:3]) + (" …" if len(stranded) > 3 else "")
+            raise ConflictError(
+                f"{len(stranded)} target(s) tied to this gateway still use that scan type ({names}); "
+                "move them to another gateway first"
+            )
+
+    updated = await store.set_scan_types(gateway_id, new_types)
+    if updated is None:
+        raise NotFoundError(f"gateway not found: {gateway_id}")
+    now = clock.now()
+    if existing.scan_types != new_types:
+        await record_audit_event(
+            audit_store, event_type="GATEWAY_UPDATED", actor=claims.subject, now=now, tenant_id=tenant_id,
+            resource_type="gateway", resource_id=gateway_id,
+            detail={
+                "scanTypesBefore": list(existing.scan_types) if existing.scan_types is not None else None,
+                "scanTypes": list(new_types) if new_types is not None else None,
+            },
+        )
+    return await _portal_response(updated, health_store, settings, now)
 
 
 @router.post("/{gateway_id}/revoke", response_model=GatewayResponse)
@@ -205,10 +301,13 @@ async def revoke_gateway(
     audit_store: AuditLogStoreBase = Depends(get_audit_store),
     clock: Clock = Depends(get_clock),
     settings: Settings = Depends(get_settings),
+    job_store: JobStoreBase = Depends(get_job_store),
     claims: TokenClaims = Depends(require_role(AdminRole.PLATFORM_ADMIN)),
 ) -> GatewayResponse:
     """The gateway's token stops working at once and the id can't be reused.
-    To replace the gateway, add a new one."""
+    To replace the gateway, add a new one. Jobs waiting for this gateway
+    only (targets tied to it) are cancelled; those targets stay tied to it
+    until they are moved to another gateway."""
     await _require_tenant(tenant_store, claims, tenant_id)
     existing = await store.get(gateway_id)
     if existing is None or existing.tenant_id != tenant_id:
@@ -220,10 +319,14 @@ async def revoke_gateway(
     revoked = await store.revoke(gateway_id, now=now, revoked_by=claims.subject)
     if revoked is None:
         raise NotFoundError(f"gateway not found: {gateway_id}")
+    cancelled = await job_store.cancel_waiting_for_gateway(
+        tenant_id=tenant_id, gateway_id=gateway_id, failure_code="GATEWAY_REVOKED",
+        reason=f"gateway revoked by {claims.subject}", now=now,
+    )
     if existing.is_active:
         await record_audit_event(
             audit_store, event_type="GATEWAY_REVOKED", actor=claims.subject, now=now, tenant_id=tenant_id,
-            resource_type="gateway", resource_id=gateway_id, detail={"name": revoked.name},
+            resource_type="gateway", resource_id=gateway_id, detail={"name": revoked.name, "jobsCancelled": len(cancelled)},
         )
     return await _portal_response(revoked, health_store, settings, now)
 

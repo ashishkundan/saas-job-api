@@ -1,7 +1,10 @@
 """Target CRUD (Phase 2.5), nested under a tenant. Create/delete require
 platform_admin or tenant_admin; read (get/list) is open to any authenticated
 admin principal including tenant_viewer. Every operation is scoped by
-require_tenant_access against the tenant_id in the URL path."""
+require_tenant_access against the tenant_id in the URL path.
+
+A target can be tied to one of the customer's gateways (gatewayId): only
+that gateway scans it. PATCH moves it to another gateway (or back to any)."""
 
 from __future__ import annotations
 
@@ -9,7 +12,10 @@ from fastapi import APIRouter, Depends, Request
 
 from ..audit import record_audit_event
 from ..audit_store_base import AuditLogStoreBase
-from ..auth import authenticated_admin_principal, require_any_role, require_tenant_access
+from ..auth import authenticated_admin_principal, get_settings, require_any_role, require_tenant_access
+from ..config import Settings
+from ..gateway_binding import check_gateway_for_target
+from ..gateway_store_base import GatewayStoreBase
 from ..errors import BadRequestError, ConflictError, NotFoundError
 from ..identity import AdminRole
 from ..jwt_tokens import TokenClaims
@@ -19,6 +25,7 @@ from ..models.tenancy import (
     TargetBulkResult,
     TargetCreateRequest,
     TargetResponse,
+    TargetUpdateRequest,
 )
 from ..plugin_store_base import PluginStoreBase
 from ..schedule_store_base import ScheduleStoreBase
@@ -56,6 +63,10 @@ def get_clock(request: Request) -> Clock:
     return request.app.state.clock
 
 
+def get_gateway_store(request: Request) -> GatewayStoreBase:
+    return request.app.state.gateway_store
+
+
 def _to_response(target: Target, pins: dict[str, str | None]) -> TargetResponse:
     return TargetResponse(
         effectivePluginVersion=resolve_plugin_version(target, pins.get(target.plugin_ref)),
@@ -68,6 +79,7 @@ def _to_response(target: Target, pins: dict[str, str | None]) -> TargetResponse:
         pluginVersion=target.plugin_version,
         credentialRef=target.credential_ref,
         createdAt=target.created_at,
+        gatewayId=target.gateway_id,
     )
 
 
@@ -80,6 +92,8 @@ async def create_target(
     clock: Clock = Depends(get_clock),
     claims: TokenClaims = Depends(require_any_role(*_WRITE_ROLES)),
     plugin_store: PluginStoreBase = Depends(get_plugin_store),
+    gateway_store: GatewayStoreBase = Depends(get_gateway_store),
+    settings: Settings = Depends(get_settings),
 ) -> TargetResponse:
     require_tenant_access(claims, tenant_id)
     pins = await plugin_store.pinned_versions(tenant_id)
@@ -88,6 +102,10 @@ async def create_target(
     if body.plugin_version is None and pins[body.plugin_ref] is None:
         raise BadRequestError(
             f"no pluginVersion given and tenant {tenant_id} has no pinned version of {body.plugin_ref}"
+        )
+    if body.gateway_id is not None:
+        await check_gateway_for_target(
+            gateway_store, settings, tenant_id=tenant_id, gateway_id=body.gateway_id, plugin_ref=body.plugin_ref
         )
     now = clock.now()
     target = Target(
@@ -100,6 +118,7 @@ async def create_target(
         plugin_version=body.plugin_version,
         credential_ref=body.credential_ref,
         created_at=now,
+        gateway_id=body.gateway_id,
     )
     try:
         await store.create(target)
@@ -121,6 +140,8 @@ async def create_targets_bulk(
     clock: Clock = Depends(get_clock),
     claims: TokenClaims = Depends(require_any_role(*_WRITE_ROLES)),
     plugin_store: PluginStoreBase = Depends(get_plugin_store),
+    gateway_store: GatewayStoreBase = Depends(get_gateway_store),
+    settings: Settings = Depends(get_settings),
 ) -> TargetBulkCreateResponse:
     """One server, many ports: one Target per port (id "<serverId>-<port>").
     Idempotent - an identical existing target is reported as "exists"; one
@@ -134,6 +155,10 @@ async def create_targets_bulk(
         raise BadRequestError(
             f"no pluginVersion given and tenant {tenant_id} has no pinned version of {body.plugin_ref}"
         )
+    if body.gateway_id is not None:
+        await check_gateway_for_target(
+            gateway_store, settings, tenant_id=tenant_id, gateway_id=body.gateway_id, plugin_ref=body.plugin_ref
+        )
     name = body.name or body.server_id
     wanted = (body.host, body.plugin_ref, body.plugin_version, body.credential_ref)
     now = clock.now()
@@ -146,6 +171,7 @@ async def create_targets_bulk(
                 target_id=target_id, tenant_id=tenant_id, name=f"{name} port {port}",
                 host=body.host, port=port, plugin_ref=body.plugin_ref,
                 plugin_version=body.plugin_version, credential_ref=body.credential_ref, created_at=now,
+                gateway_id=body.gateway_id,
             )
             try:
                 await store.create(target)
@@ -199,6 +225,47 @@ async def get_target(
     if target is None:
         raise NotFoundError(f"target not found: {target_id}")
     return _to_response(target, await plugin_store.pinned_versions(tenant_id))
+
+
+@router.patch("/{target_id}", response_model=TargetResponse)
+async def update_target(
+    tenant_id: str,
+    target_id: str,
+    body: TargetUpdateRequest,
+    store: TargetStoreBase = Depends(get_target_store),
+    audit_store: AuditLogStoreBase = Depends(get_audit_store),
+    clock: Clock = Depends(get_clock),
+    claims: TokenClaims = Depends(require_any_role(*_WRITE_ROLES)),
+    plugin_store: PluginStoreBase = Depends(get_plugin_store),
+    gateway_store: GatewayStoreBase = Depends(get_gateway_store),
+    job_store: JobStoreBase = Depends(get_job_store),
+    settings: Settings = Depends(get_settings),
+) -> TargetResponse:
+    """Tie the target to a gateway (or back to any gateway). Its jobs still
+    waiting for a gateway move with it; a job a gateway already holds
+    finishes there."""
+    require_tenant_access(claims, tenant_id)
+    target = await store.get(tenant_id, target_id)
+    if target is None:
+        raise NotFoundError(f"target not found: {target_id}")
+    if body.gateway_id is not None and body.gateway_id != target.gateway_id:
+        await check_gateway_for_target(
+            gateway_store, settings, tenant_id=tenant_id, gateway_id=body.gateway_id, plugin_ref=target.plugin_ref
+        )
+    before = target.gateway_id
+    updated = await store.set_gateway(tenant_id, target_id, body.gateway_id)
+    if updated is None:
+        raise NotFoundError(f"target not found: {target_id}")
+    if before != body.gateway_id:
+        moved = await job_store.reassign_waiting_for_target(
+            tenant_id=tenant_id, target_id=target_id, gateway_id=body.gateway_id
+        )
+        await record_audit_event(
+            audit_store, event_type="TARGET_GATEWAY_CHANGED", actor=claims.subject,
+            tenant_id=tenant_id, resource_type="target", resource_id=target_id, now=clock.now(),
+            detail={"gatewayBefore": before, "gateway": body.gateway_id, "jobsMoved": moved},
+        )
+    return _to_response(updated, await plugin_store.pinned_versions(tenant_id))
 
 
 @router.delete("/{target_id}")

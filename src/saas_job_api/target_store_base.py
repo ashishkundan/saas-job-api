@@ -31,6 +31,10 @@ class TargetStoreBase(ABC):
         """Remove one target. Raise NotFoundError if it doesn't exist for that tenant."""
 
     @abstractmethod
+    async def set_gateway(self, tenant_id: str, target_id: str, gateway_id: str | None) -> Target | None:
+        """Tie the target to one gateway (None = any gateway). None if not found."""
+
+    @abstractmethod
     async def clear_version_overrides(self, tenant_id: str, plugin_ref: str) -> int:
         """Make every target of the tenant using plugin_ref follow the tenant's
         pinned version (plugin_version = None). Returns how many changed."""

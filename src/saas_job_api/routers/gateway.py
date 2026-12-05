@@ -27,6 +27,7 @@ from ..gateway_operational_config_store_base import GatewayOperationalConfigStor
 from ..models.poll import Job, PollRequest, PollResponse
 from ..models.received import ReceivedRequest, ReceivedResponse
 from ..store_base import JobStoreBase
+from ..tenancy import scan_job_type
 
 router = APIRouter(prefix="/gateway/v1/jobs", tags=["gateway"])
 logger = logging.getLogger(__name__)
@@ -44,6 +45,17 @@ def get_health_store(request: Request) -> HealthStoreBase:
 
 def get_config_store(request: Request) -> GatewayOperationalConfigStoreBase:
     return request.app.state.gateway_operational_config_store
+
+
+async def _allowed_job_types(request: Request, gateway_id: str, requested: list[str] | None) -> list[str] | None:
+    """The job types this gateway may claim: what it asked for, narrowed to
+    the scan types chosen for it in the portal (none chosen = all)."""
+    gateway_store = getattr(request.app.state, "gateway_store", None)
+    managed = await gateway_store.get(gateway_id) if gateway_store is not None else None
+    if managed is None or managed.scan_types is None:
+        return requested
+    allowed = [scan_job_type(p) for p in managed.scan_types]
+    return allowed if requested is None else [t for t in requested if t in allowed]
 
 
 @router.post("/poll", response_model=None)
@@ -111,7 +123,7 @@ async def poll_jobs(
     chosen = await store.claim(
         gateway_id=gateway_id,
         tenant_id=tenant_id,
-        job_types=body.supported_job_types,
+        job_types=await _allowed_job_types(request, gateway_id, body.supported_job_types),
         manifest_versions=body.supported_manifest_versions,
         max_jobs=body.max_jobs,
         dispatch_slots=body.available_dispatch_slots,

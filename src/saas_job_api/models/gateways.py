@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Literal
 
@@ -11,6 +12,25 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 # the gateway VM. Lower case so ids can't differ only by case.
 GATEWAY_ID_PATTERN = r"^[a-z0-9][a-z0-9_.-]{2,63}$"
 GATEWAY_NAME_MAX = 200
+SCAN_TYPE_PATTERN = r"^[a-z0-9][a-z0-9._-]{0,99}$"
+SCAN_TYPES_MAX = 20
+
+
+def check_scan_types(value: list[str] | None) -> list[str] | None:
+    """A gateway's scan types (plugin refs): at least one, no repeats."""
+    if value is None:
+        return None
+    cleaned = [v.strip() for v in value]
+    if not cleaned:
+        raise ValueError("choose at least one scan type")
+    if len(cleaned) > SCAN_TYPES_MAX:
+        raise ValueError(f"at most {SCAN_TYPES_MAX} scan types")
+    if len(set(cleaned)) != len(cleaned):
+        raise ValueError("scan types must not repeat")
+    bad = [v for v in cleaned if not re.match(SCAN_TYPE_PATTERN, v)]
+    if bad:
+        raise ValueError(f"not a scan type: {bad[0]!r}")
+    return cleaned
 
 
 class GatewayCreateRequest(BaseModel):
@@ -19,6 +39,14 @@ class GatewayCreateRequest(BaseModel):
     # Optional: the service picks gw-<8 hex> when omitted.
     gateway_id: str | None = Field(default=None, alias="gatewayId", pattern=GATEWAY_ID_PATTERN)
     name: str
+    # The scan types (plugin refs) this gateway runs. Omit = every scan type
+    # the customer has, now and later.
+    scan_types: list[str] | None = Field(default=None, alias="scanTypes")
+
+    @field_validator("scan_types")
+    @classmethod
+    def _scan_types(cls, value: list[str] | None) -> list[str] | None:
+        return check_scan_types(value)
 
     @field_validator("name")
     @classmethod
@@ -31,6 +59,19 @@ class GatewayCreateRequest(BaseModel):
         if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
             raise ValueError("name must not contain control characters")
         return value
+
+
+class GatewayUpdateRequest(BaseModel):
+    """PATCH a gateway: "scanTypes" (null = every scan type the customer has)."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    scan_types: list[str] | None = Field(alias="scanTypes")
+
+    @field_validator("scan_types")
+    @classmethod
+    def _scan_types(cls, value: list[str] | None) -> list[str] | None:
+        return check_scan_types(value)
 
 
 GatewayHealth = Literal["HEALTHY", "DEGRADED", "UNREACHABLE", "FAILED", "NEVER_SEEN"]
@@ -52,6 +93,8 @@ class GatewayResponse(BaseModel):
     status: GatewayHealth
     last_heartbeat_at: datetime | None = Field(default=None, alias="lastHeartbeatAt")
     gateway_version: str | None = Field(default=None, alias="gatewayVersion")
+    # The scan types this gateway runs; null = every scan type the customer has.
+    scan_types: list[str] | None = Field(default=None, alias="scanTypes")
 
 
 class GatewayCreatedResponse(GatewayResponse):
