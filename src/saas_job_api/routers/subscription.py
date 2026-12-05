@@ -58,7 +58,11 @@ def get_clock(request: Request) -> Clock:
 
 
 def _limits(plan: Plan) -> PlanLimits:
-    return PlanLimits(planId=plan.plan_id, name=plan.name, maxUsers=plan.max_users, minScanIntervalSeconds=plan.min_scan_interval_seconds)
+    return PlanLimits(
+        planId=plan.plan_id, name=plan.name, maxUsers=plan.max_users,
+        minScanIntervalSeconds=plan.min_scan_interval_seconds,
+        scanTypes=list(plan.scan_types) if plan.scan_types is not None else None,
+    )
 
 
 async def _subscription(

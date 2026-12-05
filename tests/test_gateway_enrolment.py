@@ -76,7 +76,7 @@ async def ptoken(app, client) -> str:
     await app.state.rbac_store.create_principal(
         AdminPrincipal(
             principal_id=str(uuid.uuid4()), username="cadmin", password_hash=hash_password("pw-cadmin"),
-            role=AdminRole.TENANT_ADMIN, created_at=datetime.now(timezone.utc), tenant_id=TEST_TENANT_ID,
+            role=AdminRole.TENANT_VIEWER, created_at=datetime.now(timezone.utc), tenant_id=TEST_TENANT_ID,
         )
     )
     resp = await client.post("/admin/v1/login", json={"username": "plat", "password": "pw-plat"})
@@ -169,7 +169,7 @@ async def test_not_configured_is_503(client, ptoken, app) -> None:
     assert resp.json()["error"] == "NOT_CONFIGURED"
 
 
-async def test_refused_for_revoked_script_unknown_and_non_platform(client, ptoken, issuer) -> None:
+async def test_refused_for_revoked_script_unknown_and_viewers(client, ptoken, issuer) -> None:
     await _gateway(client, ptoken)
     await client.post(f"{URL}/gw-enrol/revoke", headers=bearer(ptoken))
     assert (await _enrol(client, ptoken)).status_code == 409

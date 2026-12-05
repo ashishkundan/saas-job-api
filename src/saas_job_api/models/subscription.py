@@ -16,6 +16,8 @@ class PlanLimits(BaseModel):
     name: str
     max_users: int | None = Field(alias="maxUsers")  # None = unlimited
     min_scan_interval_seconds: int = Field(alias="minScanIntervalSeconds")
+    # Scan types a customer admin may turn on; None = all of them.
+    scan_types: list[str] | None = Field(default=None, alias="scanTypes")
 
 
 class ScheduleOverLimit(BaseModel):

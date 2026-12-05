@@ -29,7 +29,7 @@ async def test_new_customer_is_on_trial_with_usage(app, client) -> None:
 
     body = (await client.get(URL, headers=viewer)).json()
     assert body["tenantId"] == TEST_TENANT_ID
-    assert body["plan"] == {"planId": "trial", "name": "Trial", "maxUsers": 3, "minScanIntervalSeconds": 86400}
+    assert body["plan"] == {"planId": "trial", "name": "Trial", "maxUsers": 3, "minScanIntervalSeconds": 86400, "scanTypes": None}
     assert body["usage"] == {"users": 1, "shortestScanIntervalSeconds": 86400, "schedulesOverLimit": []}
     assert body["warnings"] == []
     assert [p["planId"] for p in body["plans"]] == ["trial", "standard", "enterprise"]
