@@ -100,3 +100,8 @@ class Schedule:
     created_at: datetime
     enabled: bool = True
     last_run_at: datetime | None = None
+    # Calendar schedule (calendar_schedule.py): runs at time_of_day ("HH:MM")
+    # in time_zone on days_of_week (empty = every day). None = interval schedule.
+    time_of_day: str | None = None
+    days_of_week: tuple[str, ...] = ()
+    time_zone: str | None = None

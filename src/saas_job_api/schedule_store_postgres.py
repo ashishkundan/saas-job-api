@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import asyncpg
 from asyncpg import Pool
 
+from .calendar_schedule import next_run_after
 from .errors import NotFoundError
 from .tenancy import Schedule
 from .schedule_store_base import ScheduleStoreBase
@@ -22,8 +23,8 @@ class PostgresScheduleStore(ScheduleStoreBase):
                 await conn.execute(
                     "INSERT INTO schedules "
                     "(schedule_id, tenant_id, target_id, job_type, manifest_version, interval_seconds, "
-                    "next_run_at, created_at, enabled, last_run_at) "
-                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                    "next_run_at, created_at, enabled, last_run_at, time_of_day, days_of_week, time_zone) "
+                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
                     schedule.schedule_id,
                     schedule.tenant_id,
                     schedule.target_id,
@@ -34,6 +35,9 @@ class PostgresScheduleStore(ScheduleStoreBase):
                     schedule.created_at,
                     schedule.enabled,
                     schedule.last_run_at,
+                    schedule.time_of_day,
+                    _days_to_db(schedule.days_of_week),
+                    schedule.time_zone,
                 )
             except asyncpg.UniqueViolationError:
                 raise ValueError(f"schedule_id already exists: {schedule.schedule_id}")
@@ -54,9 +58,11 @@ class PostgresScheduleStore(ScheduleStoreBase):
     async def update(self, schedule: Schedule) -> Schedule:
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
-                "UPDATE schedules SET interval_seconds = $1, enabled = $2, next_run_at = $3 "
-                "WHERE schedule_id = $4 AND tenant_id = $5 RETURNING *",
+                "UPDATE schedules SET interval_seconds = $1, enabled = $2, next_run_at = $3, "
+                "time_of_day = $4, days_of_week = $5, time_zone = $6 "
+                "WHERE schedule_id = $7 AND tenant_id = $8 RETURNING *",
                 schedule.interval_seconds, schedule.enabled, schedule.next_run_at,
+                schedule.time_of_day, _days_to_db(schedule.days_of_week), schedule.time_zone,
                 schedule.schedule_id, schedule.tenant_id,
             )
         if row is None:
@@ -94,27 +100,17 @@ class PostgresScheduleStore(ScheduleStoreBase):
                     limit,
                 )
                 for row in rows:
-                    next_run_at = now + timedelta(seconds=row["interval_seconds"])
+                    schedule = self._row_to_schedule(row)
+                    next_run_at = next_run_after(schedule, now)
                     await conn.execute(
                         "UPDATE schedules SET next_run_at = $1, last_run_at = $2 WHERE schedule_id = $3",
                         next_run_at,
                         now,
                         row["schedule_id"],
                     )
-                    claimed.append(
-                        Schedule(
-                            schedule_id=row["schedule_id"],
-                            tenant_id=row["tenant_id"],
-                            target_id=row["target_id"],
-                            job_type=row["job_type"],
-                            manifest_version=row["manifest_version"],
-                            interval_seconds=row["interval_seconds"],
-                            next_run_at=next_run_at,
-                            created_at=row["created_at"],
-                            enabled=row["enabled"],
-                            last_run_at=now,
-                        )
-                    )
+                    schedule.next_run_at = next_run_at
+                    schedule.last_run_at = now
+                    claimed.append(schedule)
         return claimed
 
     @staticmethod
@@ -130,4 +126,16 @@ class PostgresScheduleStore(ScheduleStoreBase):
             created_at=row["created_at"],
             enabled=row["enabled"],
             last_run_at=row["last_run_at"],
+            time_of_day=row["time_of_day"],
+            days_of_week=_days_from_db(row["days_of_week"]),
+            time_zone=row["time_zone"],
         )
+
+
+def _days_to_db(days: tuple[str, ...]) -> str | None:
+    """("mon", "fri") -> "mon,fri"; every day -> NULL."""
+    return ",".join(days) or None
+
+
+def _days_from_db(value: str | None) -> tuple[str, ...]:
+    return tuple(d for d in (value or "").split(",") if d)
