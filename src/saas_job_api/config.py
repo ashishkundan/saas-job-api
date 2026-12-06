@@ -50,6 +50,10 @@ class Settings(BaseSettings):
     ca_certificate_pem: str | None = None
     jwt_secret: str = "dev-jwt-secret-change-in-production"
     jwt_ttl_seconds: float = 3_600.0  # 1h
+    # Proxies in front of the API that append to X-Forwarded-For (Azure
+    # Container Apps ingress = 1). The sign-in audit entries take the caller's
+    # IP from that many entries in from the right; 0 = ignore the header.
+    client_ip_proxy_hops: int = 1
     # If both are set and the username doesn't already exist, main.py seeds
     # one platform_admin principal at startup so there's a way to log in.
     bootstrap_admin_username: str | None = None

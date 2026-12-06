@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from ..audit import record_audit_event
 from ..audit_store_base import AuditLogStoreBase
 from ..auth import get_settings
+from ..client_info import caller_detail
 from ..config import Settings
 from ..errors import UnauthorizedError
 from ..jwt_tokens import issue_token
@@ -47,12 +48,15 @@ async def _find_principal(store: RbacStoreBase, typed: str):
 @router.post("/login", response_model=AdminLoginResponse)
 async def login(
     body: AdminLoginRequest,
+    request: Request,
     store: RbacStoreBase = Depends(get_rbac_store),
     audit_store: AuditLogStoreBase = Depends(get_audit_store),
     clock: Clock = Depends(get_clock),
     settings: Settings = Depends(get_settings),
 ) -> AdminLoginResponse:
     principal = await _find_principal(store, body.username)
+    # Where the attempt came from (IP address, browser), on both outcomes.
+    caller = caller_detail(request, settings.client_ip_proxy_hops)
     # A disabled account gets the same 401 as a wrong password - the caller
     # learns nothing about which usernames exist or are disabled.
     if principal is None or not principal.is_active or not verify_password(body.password, principal.password_hash):
@@ -61,7 +65,7 @@ async def login(
         # username or wrong password produce the identical audit entry,
         # matching UnauthorizedError's own "don't disclose which" stance).
         await record_audit_event(
-            audit_store, event_type="ADMIN_LOGIN_FAILED", actor=body.username, now=clock.now()
+            audit_store, event_type="ADMIN_LOGIN_FAILED", actor=body.username, now=clock.now(), detail=caller
         )
         raise UnauthorizedError()
 
@@ -71,6 +75,7 @@ async def login(
         actor=principal.username,
         tenant_id=principal.tenant_id,
         now=clock.now(),
+        detail=caller,
     )
 
     token = issue_token(
