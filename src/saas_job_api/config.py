@@ -67,6 +67,12 @@ class Settings(BaseSettings):
     managed_identity_client_id: str = ""  # user-assigned identity the API runs as
     enrolment_trusted_root_path: str = ""  # unset -> the TUF root packaged with the API
 
+    # Gateway installation bundle downloads from the portal: the private
+    # storage account the release workflow uploads to. Unset -> the
+    # gateway-bundle endpoint answers 503 (not configured).
+    bundle_storage_account: str = ""
+    bundle_container: str = "gateway-bundles"
+
     # Phase 1.4: GatewayStatus derivation thresholds (settings, not
     # hard-coded, per the doc's explicit guidance). Assumes a ~60s Gateway
     # heartbeat interval by default: one missed beat -> DEGRADED, five

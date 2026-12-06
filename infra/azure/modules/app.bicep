@@ -23,6 +23,8 @@ param corsAllowOriginRegex string = ''
 param gatewayEnrolment bool = true
 @description('Repository path of the signed plugins in the registry.')
 param pluginRepository string = 'cde-plugins'
+@description('Storage account holding the gateway installation bundles (modules/bundles.bicep). Empty: portal bundle downloads off.')
+param bundleStorageAccount string = ''
 
 var acrPull = '7f951dda-4ed3-4680-a7ca-43fe172d538d' // AcrPull (built-in)
 var acrId = resourceId(subscription().subscriptionId, acrResourceGroup, 'Microsoft.ContainerRegistry/registries', acrName)
@@ -62,6 +64,13 @@ var enrolmentSettings = gatewayEnrolment ? [
   { name: 'SAAS_JOB_API_PLUGIN_REGISTRY', value: '${acrName}.azurecr.io/${pluginRepository}' }
   { name: 'SAAS_JOB_API_MANAGED_IDENTITY_CLIENT_ID', value: reference(identityId, '2023-01-31').clientId }
 ] : []
+
+// Gateway installation bundle downloads (portal): the private storage account
+// the release workflow uploads to. The API signs links with its identity.
+var bundleSettings = empty(bundleStorageAccount) ? [] : concat(
+  [{ name: 'SAAS_JOB_API_BUNDLE_STORAGE_ACCOUNT', value: bundleStorageAccount }],
+  gatewayEnrolment ? [] : [{ name: 'SAAS_JOB_API_MANAGED_IDENTITY_CLIENT_ID', value: reference(identityId, '2023-01-31').clientId }]
+)
 
 var secretEnv = [for s in vaultSecrets: { name: s.env, secretRef: s.name }]
 
@@ -118,7 +127,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
           name: 'api'
           image: apiImage
           resources: { cpu: json('0.5'), memory: '1Gi' }
-          env: concat(settings, enrolmentSettings, secretEnv)
+          env: concat(settings, enrolmentSettings, bundleSettings, secretEnv)
           probes: [
             { type: 'Liveness', httpGet: { path: '/healthz', port: 8080 }, periodSeconds: 30 }
             { type: 'Readiness', httpGet: { path: '/healthz', port: 8080 }, periodSeconds: 10 }
