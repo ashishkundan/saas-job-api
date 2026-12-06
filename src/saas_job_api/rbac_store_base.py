@@ -27,6 +27,10 @@ class RbacStoreBase(ABC):
         """Every principal scoped to one tenant, oldest first."""
 
     @abstractmethod
+    async def list_platform_admins(self) -> list[AdminPrincipal]:
+        """Every platform admin (not scoped to a tenant), oldest first."""
+
+    @abstractmethod
     async def set_active(self, principal_id: str, is_active: bool) -> AdminPrincipal | None:
         """Enable or disable one principal; None if it doesn't exist."""
 

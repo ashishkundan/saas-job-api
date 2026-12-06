@@ -34,6 +34,11 @@ class MemoryRbacStore(RbacStoreBase):
             found = [p for p in self._principals_by_username.values() if p.tenant_id == tenant_id]
         return sorted(found, key=lambda p: (p.created_at, p.username))
 
+    async def list_platform_admins(self) -> list[AdminPrincipal]:
+        async with self._lock:
+            found = [p for p in self._principals_by_username.values() if p.role == AdminRole.PLATFORM_ADMIN]
+        return sorted(found, key=lambda p: (p.created_at, p.username))
+
     async def set_active(self, principal_id: str, is_active: bool) -> AdminPrincipal | None:
         async with self._lock:
             principal = self._find(principal_id)
