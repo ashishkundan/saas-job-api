@@ -21,6 +21,24 @@ gateways, admins       │
 | rg-cv360-security-dev | identity `id-cv360-api-dev`, `database-url` secret, vault private endpoint | `modules/security.bicep` |
 | rg-cv360-app-dev | Container Apps environment, API app, migration job, AcrPull for the identity | `modules/app.bicep` |
 
+## SIT (the testers' environment)
+
+SIT is a second copy for testers; DEV is where work continues. Same
+subscription, resource groups `rg-cv360-*-sit`, network 10.42.0.0/16,
+`kv-cv360-sit`, portal `swa-cv360-sit`. It shares DEV's registry (API image,
+signed plugins) and has no lab VMs: testers install the gateway on their own
+VMs. It only changes on "promote to SIT": the exact API image DEV runs (by
+digest) and its migrations, then the portal (SSL-Certificate workflow
+"Deploy portal to SIT" with DEV's commit) and the installer bundle
+(gateway-bundle workflow, target sit).
+
+```bash
+bash infra/azure/bootstrap-secrets.sh kv-cv360-sit       # once, by the owner
+API_IMAGE=acrcv360dev.azurecr.io/saas-job-api@sha256:<DEV's digest>   az deployment sub create -l australiaeast -f infra/azure/main.bicep -p infra/azure/sit.bicepparam
+az containerapp job start -g rg-cv360-app-sit -n caj-cv360-migrate-sit
+CV360_ENV=sit bash infra/azure/power.sh pause | resume | status
+```
+
 ## Dev database on a VM (since 2026-11-26)
 
 Azure has had no Burstable PostgreSQL Flexible Server capacity in australiaeast
