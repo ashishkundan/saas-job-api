@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Pause / resume the dev hosting to save cost while nobody is testing.
+# Pause / resume the dev (or SIT) hosting to save cost while nobody is testing.
+#
+#   CV360_ENV=sit bash infra/azure/power.sh pause    the same for SIT (default: dev)
 #
 #   bash infra/azure/power.sh status   state of the API, database and month-to-date cost
 #   bash infra/azure/power.sh pause    API to 0 replicas, PostgreSQL compute stopped
@@ -20,11 +22,15 @@
 set -euo pipefail
 
 SUB=5b69e8d9-2842-44ff-99eb-55eb9836576d
-APP_RG=rg-cv360-app-dev
-APP=ca-cv360-api-dev
-DB_RG=rg-cv360-data-dev
-DB=psql-cv360-dev
-DB_VM=vm-cv360-pg-dev
+ENV=${CV360_ENV:-dev}
+[[ $ENV == dev || $ENV == sit ]] || { echo "CV360_ENV must be dev or sit" >&2; exit 2; }
+APP_RG=rg-cv360-app-$ENV
+APP=ca-cv360-api-$ENV
+DB_RG=rg-cv360-data-$ENV
+DB=psql-cv360-$ENV
+DB_VM=vm-cv360-pg-$ENV
+# The plugin workflows' variable for this environment's API (SIT: SIT_SAAS_URL).
+SAAS_VAR=SAAS_URL; [[ $ENV == sit ]] && SAAS_VAR=SIT_SAAS_URL
 GH_REPO=${GH_REPO:-ashishkundan/certificate-discovery-engine}
 
 az account set --subscription "$SUB"
@@ -32,11 +38,11 @@ az account set --subscription "$SUB"
 # The plugin workflows upload to vars.SAAS_URL every 8 hours and skip the
 # upload while it is unset: removed on pause so they don't fail, restored on resume.
 gh_saas_url() {
-  command -v gh >/dev/null || { echo "gh not found: set/remove the GitHub variable SAAS_URL yourself"; return 0; }
+  command -v gh >/dev/null || { echo "gh not found: set/remove the GitHub variable $SAAS_VAR yourself"; return 0; }
   if [[ $1 == remove ]]; then
-    gh variable delete SAAS_URL --repo "$GH_REPO" 2>/dev/null && echo "GitHub variable SAAS_URL removed" || true
+    gh variable delete "$SAAS_VAR" --repo "$GH_REPO" 2>/dev/null && echo "GitHub variable $SAAS_VAR removed" || true
   else
-    gh variable set SAAS_URL --repo "$GH_REPO" --body "$2" && echo "GitHub variable SAAS_URL = $2"
+    gh variable set "$SAAS_VAR" --repo "$GH_REPO" --body "$2" && echo "GitHub variable $SAAS_VAR = $2"
   fi
 }
 
