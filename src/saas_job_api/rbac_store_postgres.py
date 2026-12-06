@@ -52,6 +52,14 @@ class PostgresRbacStore(RbacStoreBase):
             )
         return [self._row_to_principal(row) for row in rows]
 
+    async def list_platform_admins(self) -> list[AdminPrincipal]:
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT * FROM admin_principals WHERE role = $1 ORDER BY created_at, username",
+                AdminRole.PLATFORM_ADMIN.value,
+            )
+        return [self._row_to_principal(row) for row in rows]
+
     async def set_active(self, principal_id: str, is_active: bool) -> AdminPrincipal | None:
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(

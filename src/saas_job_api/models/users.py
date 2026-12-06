@@ -60,6 +60,27 @@ class UserUpdateRequest(BaseModel):
         return self
 
 
+class PlatformAdminCreateRequest(BaseModel):
+    """A new platform admin: like a customer user, with a temporary password
+    they must replace at first sign-in."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    username: str = Field(pattern=USERNAME_PATTERN)
+    temporary_password: str = Field(alias="temporaryPassword")
+
+    @field_validator("temporary_password")
+    @classmethod
+    def _password(cls, value: str) -> str:
+        return _check_password(value)
+
+
+class PlatformAdminUpdateRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    is_active: bool = Field(alias="isActive")
+
+
 class PasswordResetRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
