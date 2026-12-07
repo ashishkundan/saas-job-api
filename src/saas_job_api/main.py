@@ -37,7 +37,7 @@ from .rbac_store_memory import MemoryRbacStore
 from .rbac_store_postgres import PostgresRbacStore
 from .registration_store_memory import MemoryRegistrationStore
 from .registration_store_postgres import PostgresRegistrationStore
-from .routers import admin, admin_auth, alerts, audit, certificates, diagnostics, gateway, gateway_bundle, gateway_config, gateways, heartbeat, platform_admins, plugins, registration, results, scan_history, schedules, subscription, targets, tenants, users
+from .routers import admin, admin_auth, alerts, audit, certificates, diagnostics, gateway, gateway_bundle, gateway_config, gateways, heartbeat, platform_admins, plugins, registration, results, scan_history, schedules, subscription, targets, tenants, url_check, users
 from .schedule_store_memory import MemoryScheduleStore
 from .schedule_store_postgres import PostgresScheduleStore
 from .alert_handling_store import MemoryAlertHandlingStore, PostgresAlertHandlingStore
@@ -253,6 +253,7 @@ def create_app(*, settings: Settings | None = None, clock: Clock | None = None) 
     app.include_router(alerts.router)
     app.include_router(alerts.summary_router)
     app.include_router(subscription.router)
+    app.include_router(url_check.router)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:

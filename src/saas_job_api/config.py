@@ -103,6 +103,13 @@ class Settings(BaseSettings):
     # job older than this is treated as stuck and no longer blocks.
     schedule_running_job_timeout_seconds: float = 21_600.0
 
+    # URL monitoring step 1 (url_check.py): the cloud-side URL check. Ports the
+    # cloud may connect to, the handshake timeout, and checks per customer per minute.
+    url_check_enabled: bool = True
+    url_check_ports: list[int] = Field(default_factory=lambda: [443, 8443])
+    url_check_timeout_seconds: float = Field(default=5.0, gt=0, le=15)
+    url_check_per_minute: int = Field(default=20, ge=1, le=600)
+
     # Phase 2.7: audit log retention. audit_events is append-only (no
     # update, ever) - retention_days is a floor, not a ceiling: a
     # compliance-driven minimum of how long an event must survive before

@@ -40,6 +40,10 @@ class UpstreamError(Exception):
     """A service this API depends on refused or failed (502)."""
 
 
+class TooManyRequestsError(Exception):
+    """A per-customer rate limit was hit (429)."""
+
+
 def install_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def _on_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
@@ -79,6 +83,10 @@ def install_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(UpstreamError)
     async def _upstream(request: Request, exc: UpstreamError) -> JSONResponse:
         return JSONResponse(status_code=502, content={"error": "UPSTREAM_FAILED", "detail": str(exc)})
+
+    @app.exception_handler(TooManyRequestsError)
+    async def _too_many(_: Request, exc: TooManyRequestsError) -> JSONResponse:
+        return JSONResponse(status_code=429, content={"error": "TOO_MANY_REQUESTS", "detail": str(exc)}, headers={"Retry-After": "60"})
 
     @app.exception_handler(NotFoundError)
     async def _on_not_found(_: Request, exc: NotFoundError) -> JSONResponse:
