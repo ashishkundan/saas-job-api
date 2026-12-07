@@ -238,6 +238,24 @@ async def test_login_success_and_failure_are_audited(client, app) -> None:
     assert "ADMIN_LOGIN_SUCCEEDED" in types
 
 
+async def test_sign_out_is_audited_like_sign_in(client, app) -> None:
+    await _create_principal(app, username="someone", password="correct-pw", role=AdminRole.PLATFORM_ADMIN, tenant_id=None)
+    token = await _login(client, "someone", "correct-pw")
+
+    resp = await client.post("/admin/v1/logout", headers={"Authorization": f"Bearer {token}", "User-Agent": "TestBrowser/1.0"})
+    assert resp.status_code == 204
+
+    [event] = [e for e in await _events(app) if e.event_type == "ADMIN_LOGOUT"]
+    assert event.actor == "someone" and event.tenant_id is None
+    assert event.detail and event.detail.get("userAgent") == "TestBrowser/1.0"
+
+
+async def test_sign_out_needs_a_valid_token(client, app) -> None:
+    assert (await client.post("/admin/v1/logout")).status_code == 401
+    assert (await client.post("/admin/v1/logout", headers={"Authorization": "Bearer nonsense"})).status_code == 401
+    assert "ADMIN_LOGOUT" not in await _event_types(app)
+
+
 async def test_login_failure_audit_never_records_the_password(client, app) -> None:
     await client.post("/admin/v1/login", json={"username": "nobody", "password": "super-secret-password"})
 
