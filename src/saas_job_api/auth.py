@@ -18,6 +18,7 @@ from .errors import ForbiddenError, PasswordChangeRequiredError, UnauthorizedErr
 from .gateway_store_base import hash_gateway_token
 from .identity import AdminRole
 from .jwt_tokens import InvalidTokenError, TokenClaims, verify_token
+from .tenancy import CLOUD_WORKER_ID
 
 
 def get_settings(request: Request) -> Settings:
@@ -36,14 +37,17 @@ async def authenticated_gateway(
     # Script-managed gateways (Key Vault-backed settings) first, then
     # gateways set up through the portal (database, hashed token).
     gateway_id = get_settings(request).gateway_tokens.get(token)
-    if gateway_id is not None:
-        return gateway_id
-    gateway_store = getattr(request.app.state, "gateway_store", None)
-    if gateway_store is not None:
-        managed = await gateway_store.authenticate(hash_gateway_token(token))
-        if managed is not None:
-            return managed.gateway_id
-    raise UnauthorizedError()
+    if gateway_id is None:
+        gateway_store = getattr(request.app.state, "gateway_store", None)
+        if gateway_store is not None:
+            managed = await gateway_store.authenticate(hash_gateway_token(token))
+            if managed is not None:
+                gateway_id = managed.gateway_id
+    # The cloud worker's reserved id is never a gateway: whoever holds a
+    # token mapped to it must not be able to claim cloud jobs.
+    if gateway_id is None or gateway_id == CLOUD_WORKER_ID:
+        raise UnauthorizedError()
+    return gateway_id
 
 
 async def resolve_gateway_tenant(request: Request, gateway_id: str) -> str:

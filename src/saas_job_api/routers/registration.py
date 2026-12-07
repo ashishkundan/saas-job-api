@@ -33,6 +33,7 @@ from ..models.registration import (
 )
 from ..registration_store_base import RegistrationStoreBase
 from ..tenant_store_base import TenantStoreBase
+from ..tenancy import CLOUD_WORKER_ID
 from ..time_provider import Clock
 
 admin_router = APIRouter(prefix="/admin/v1", tags=["registration-admin"])
@@ -115,6 +116,10 @@ async def register_gateway(
         # used - doesn't leak which, and matches the existing UnauthorizedError
         # convention (no separate state-disclosing error code).
         raise UnauthorizedError()
+
+    if body.gateway_id == CLOUD_WORKER_ID:
+        # Reserved for CertVision360's own cloud worker (tenancy.py).
+        raise BadRequestError(f"gatewayId '{CLOUD_WORKER_ID}' is reserved")
 
     try:
         certificate_pem, serial, not_after = ca.sign_gateway_csr(
