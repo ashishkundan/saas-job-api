@@ -80,6 +80,20 @@ class TargetCreateRequest(BaseModel):
     gateway_id: str | None = Field(default=None, alias="gatewayId", max_length=100)
 
 
+class WebsiteTargetCreateRequest(BaseModel):
+    """Add a website by URL (URL monitoring): checked from the CertVision360
+    cloud (public sites only) or from the customer's gateway."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    url: str = Field(min_length=1, max_length=2048)
+    scan_from: Literal["cloud", "gateway"] = Field(alias="scanFrom")
+    name: str | None = Field(default=None, max_length=200)
+    target_id: str | None = Field(default=None, alias="targetId")
+    # Gateway route only: the one gateway that checks it; omit = any.
+    gateway_id: str | None = Field(default=None, alias="gatewayId", max_length=100)
+
+
 class TargetUpdateRequest(BaseModel):
     """PATCH a target: "gatewayId" ties it to one gateway (null = any)."""
 
@@ -104,6 +118,10 @@ class TargetResponse(BaseModel):
     credential_ref: str | None = Field(default=None, alias="credentialRef")
     created_at: datetime = Field(alias="createdAt")
     gateway_id: str | None = Field(default=None, alias="gatewayId")
+    # Website targets: the URL it was added as (else None), and where it is
+    # checked from: "gateway" (every other target too) or "cloud".
+    url: str | None = None
+    scan_from: Literal["cloud", "gateway"] = Field(default="gateway", alias="scanFrom")
 
 
 class TargetBulkCreateRequest(BaseModel):

@@ -59,6 +59,26 @@ class Target:
     # The one gateway that scans this target, or None = any of the
     # customer's gateways that runs its scan type (gateway-bound targets).
     gateway_id: str | None = None
+    # Website targets (URL monitoring): the normalised URL, and where it is
+    # checked from - "gateway" (inside the customer's network, like every
+    # other target) or "cloud" (from CertVision360 over the internet).
+    url: str | None = None
+    scan_from: str = "gateway"
+
+
+SCAN_FROM_GATEWAY = "gateway"
+SCAN_FROM_CLOUD = "cloud"
+
+# The reserved worker id cloud jobs are tied to (jobs.assigned_gateway_id).
+# Gateways claim only jobs with no assignee or their own id, and no gateway
+# may ever use this id (auth.py and registration refuse it), so a gateway
+# can never pick up a cloud job.
+CLOUD_WORKER_ID = "cv360-cloud"
+
+
+def job_assignee(target: Target) -> str | None:
+    """Who may run this target's jobs: the cloud worker, its one gateway, or any of the customer's gateways (None)."""
+    return CLOUD_WORKER_ID if target.scan_from == SCAN_FROM_CLOUD else target.gateway_id
 
 
 def scan_job_type(plugin_ref: str) -> str:

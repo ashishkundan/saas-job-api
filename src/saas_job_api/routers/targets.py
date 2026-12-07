@@ -4,7 +4,12 @@ admin principal including tenant_viewer. Every operation is scoped by
 require_tenant_access against the tenant_id in the URL path.
 
 A target can be tied to one of the customer's gateways (gatewayId): only
-that gateway scans it. PATCH moves it to another gateway (or back to any)."""
+that gateway scans it. PATCH moves it to another gateway (or back to any).
+
+POST .../targets/website adds a website by URL (URL monitoring): a TLS
+endpoint target that also keeps its URL and where it is checked from. "cloud"
+is allowed only for a public address on an allowed port (url_check.py); its
+jobs go to the CertVision360 cloud worker, never to a gateway."""
 
 from __future__ import annotations
 
@@ -16,7 +21,7 @@ from ..auth import authenticated_admin_principal, get_settings, require_any_role
 from ..config import Settings
 from ..gateway_binding import check_gateway_for_target
 from ..gateway_store_base import GatewayStoreBase
-from ..errors import BadRequestError, ConflictError, NotFoundError
+from ..errors import BadRequestError, ConflictError, NotConfiguredError, NotFoundError, TooManyRequestsError
 from ..identity import AdminRole
 from ..jwt_tokens import TokenClaims
 from ..models.tenancy import (
@@ -26,17 +31,26 @@ from ..models.tenancy import (
     TargetCreateRequest,
     TargetResponse,
     TargetUpdateRequest,
+    WebsiteTargetCreateRequest,
 )
 from ..plugin_store_base import PluginStoreBase
 from ..schedule_store_base import ScheduleStoreBase
 from ..store_base import JobStoreBase
 from ..target_store_base import TargetStoreBase
-from ..tenancy import Target, new_target_id, resolve_plugin_version
+from ..tenancy import SCAN_FROM_CLOUD, Target, new_target_id, resolve_plugin_version
+from ..url_check import UrlError, check_url, parse_url
+from .url_check import cloud_limiter, cloud_network
 from ..time_provider import Clock
 
 router = APIRouter(prefix="/admin/v1/tenants/{tenant_id}/targets", tags=["targets"])
 
 _WRITE_ROLES = (AdminRole.PLATFORM_ADMIN, AdminRole.TENANT_ADMIN)
+
+# Websites are checked with the TLS endpoint scan type (from the cloud or a gateway).
+TLS_PLUGIN = "tls-scanner"
+# URL check results that allow checking from the cloud: a public address on an
+# allowed port (a site that is down right now still counts).
+_CLOUD_OK = ("public-reachable", "public-unreachable")
 
 
 def get_target_store(request: Request) -> TargetStoreBase:
@@ -80,6 +94,8 @@ def _to_response(target: Target, pins: dict[str, str | None]) -> TargetResponse:
         credentialRef=target.credential_ref,
         createdAt=target.created_at,
         gatewayId=target.gateway_id,
+        url=target.url,
+        scanFrom=target.scan_from,
     )
 
 
@@ -127,6 +143,80 @@ async def create_target(
     await record_audit_event(
         audit_store, event_type="TARGET_CREATED", actor=claims.subject,
         tenant_id=tenant_id, resource_type="target", resource_id=target.target_id, now=now,
+    )
+    return _to_response(target, pins)
+
+
+@router.post("/website", response_model=TargetResponse)
+async def create_website_target(
+    tenant_id: str,
+    body: WebsiteTargetCreateRequest,
+    request: Request,
+    store: TargetStoreBase = Depends(get_target_store),
+    audit_store: AuditLogStoreBase = Depends(get_audit_store),
+    clock: Clock = Depends(get_clock),
+    claims: TokenClaims = Depends(require_any_role(*_WRITE_ROLES)),
+    plugin_store: PluginStoreBase = Depends(get_plugin_store),
+    gateway_store: GatewayStoreBase = Depends(get_gateway_store),
+    settings: Settings = Depends(get_settings),
+) -> TargetResponse:
+    require_tenant_access(claims, tenant_id)
+    try:
+        parsed = parse_url(body.url)
+    except UrlError as exc:
+        raise BadRequestError(str(exc)) from None
+    pins = await plugin_store.pinned_versions(tenant_id)
+    if TLS_PLUGIN not in pins:
+        raise BadRequestError("Turn on the TLS endpoint scan type for this customer first: websites are checked with it.")
+    if pins[TLS_PLUGIN] is None:
+        raise BadRequestError(f"tenant {tenant_id} has no pinned version of {TLS_PLUGIN}")
+
+    if body.scan_from == SCAN_FROM_CLOUD:
+        if body.gateway_id is not None:
+            raise BadRequestError("A website checked from the cloud isn't tied to a gateway. Leave out gatewayId.")
+        if not settings.url_check_enabled:
+            raise NotConfiguredError("Checking websites from the cloud is turned off")
+        if not cloud_limiter(request, settings).allow(tenant_id):
+            raise TooManyRequestsError("Too many URL checks for this customer. Wait a minute and try again.")
+        resolve, connect = cloud_network(request)
+        result = await check_url(
+            parsed, resolve=resolve, connect=connect,
+            allowed_ports=frozenset(settings.url_check_ports), timeout=settings.url_check_timeout_seconds,
+        )
+        if result.reason not in _CLOUD_OK:
+            raise BadRequestError(result.message)
+    elif body.gateway_id is not None:
+        await check_gateway_for_target(
+            gateway_store, settings, tenant_id=tenant_id, gateway_id=body.gateway_id, plugin_ref=TLS_PLUGIN
+        )
+
+    if any(t.url == parsed.url and t.scan_from == body.scan_from for t in await store.list_by_tenant(tenant_id)):
+        where = "the cloud" if body.scan_from == SCAN_FROM_CLOUD else "a gateway"
+        raise ConflictError(f"{parsed.url} is already added, checked from {where}.")
+
+    now = clock.now()
+    target = Target(
+        target_id=body.target_id or new_target_id(),
+        tenant_id=tenant_id,
+        name=(body.name or "").strip() or parsed.url.removeprefix("https://"),
+        host=parsed.host,
+        port=parsed.port,
+        plugin_ref=TLS_PLUGIN,
+        plugin_version=None,
+        credential_ref=None,
+        created_at=now,
+        gateway_id=None if body.scan_from == SCAN_FROM_CLOUD else body.gateway_id,
+        url=parsed.url,
+        scan_from=body.scan_from,
+    )
+    try:
+        await store.create(target)
+    except ValueError as exc:
+        raise ConflictError(str(exc)) from exc
+    await record_audit_event(
+        audit_store, event_type="TARGET_CREATED", actor=claims.subject,
+        tenant_id=tenant_id, resource_type="target", resource_id=target.target_id, now=now,
+        detail={"url": parsed.url, "scanFrom": body.scan_from},
     )
     return _to_response(target, pins)
 
@@ -248,6 +338,8 @@ async def update_target(
     target = await store.get(tenant_id, target_id)
     if target is None:
         raise NotFoundError(f"target not found: {target_id}")
+    if target.scan_from == SCAN_FROM_CLOUD:
+        raise BadRequestError("This website is checked from the cloud, so it can't be tied to a gateway.")
     if body.gateway_id is not None and body.gateway_id != target.gateway_id:
         await check_gateway_for_target(
             gateway_store, settings, tenant_id=tenant_id, gateway_id=body.gateway_id, plugin_ref=target.plugin_ref

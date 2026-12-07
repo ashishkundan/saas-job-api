@@ -23,7 +23,7 @@ from ..schedule_store_base import ScheduleStoreBase
 from ..store import new_correlation_id, new_job_id
 from ..store_base import JobStoreBase
 from ..target_store_base import TargetStoreBase
-from ..tenancy import build_target_job_payload, resolve_plugin_version
+from ..tenancy import build_target_job_payload, job_assignee, resolve_plugin_version
 from ..time_provider import Clock
 
 logger = logging.getLogger(__name__)
@@ -126,7 +126,7 @@ async def run_scheduler_tick(
             trace_id=None,
             tenant_id=target.tenant_id,
             target_id=target.target_id,
-            assigned_gateway_id=target.gateway_id,
+            assigned_gateway_id=job_assignee(target),
         )
         await job_store.seed(record)
         created += 1

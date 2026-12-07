@@ -19,7 +19,7 @@ from ..plugin_store_base import PluginStoreBase
 from ..store import new_correlation_id, new_job_id
 from ..store_base import JobStoreBase
 from ..target_store_base import TargetStoreBase
-from ..tenancy import build_target_job_payload, default_job_type, resolve_plugin_version
+from ..tenancy import build_target_job_payload, default_job_type, job_assignee, resolve_plugin_version
 from ..tenant_store_base import TenantStoreBase
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin_token)])
@@ -87,7 +87,7 @@ async def create_job(
         trace_id=body.trace_id,
         tenant_id=target.tenant_id,
         target_id=target.target_id,
-        assigned_gateway_id=target.gateway_id,
+        assigned_gateway_id=job_assignee(target),
     )
     await store.seed(record)
     return {

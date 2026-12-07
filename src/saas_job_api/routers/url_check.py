@@ -42,6 +42,18 @@ def _limiter(request: Request, settings: Settings) -> RateLimiter:
     return limiter
 
 
+def cloud_network(request: Request):
+    """The resolver and TLS connector the cloud uses (tests swap in fakes)."""
+    return (
+        getattr(request.app.state, "url_resolver", None) or system_resolve,
+        getattr(request.app.state, "url_connector", None) or tls_handshake,
+    )
+
+
+def cloud_limiter(request: Request, settings: Settings) -> RateLimiter:
+    return _limiter(request, settings)
+
+
 @router.post("", response_model=UrlCheckResponse)
 async def url_check(
     tenant_id: str,
@@ -64,10 +76,11 @@ async def url_check(
         raise TooManyRequestsError("Too many URL checks for this customer. Wait a minute and try again.")
 
     ports = frozenset(settings.url_check_ports)
+    resolve, connect = cloud_network(request)
     result = await check_url(
         parsed,
-        resolve=getattr(request.app.state, "url_resolver", None) or system_resolve,
-        connect=getattr(request.app.state, "url_connector", None) or tls_handshake,
+        resolve=resolve,
+        connect=connect,
         allowed_ports=ports,
         timeout=settings.url_check_timeout_seconds,
     )

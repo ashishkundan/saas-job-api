@@ -19,8 +19,9 @@ class PostgresTargetStore(TargetStoreBase):
             try:
                 await conn.execute(
                     "INSERT INTO targets "
-                    "(target_id, tenant_id, name, host, port, plugin_ref, plugin_version, credential_ref, created_at, gateway_id) "
-                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+                    "(target_id, tenant_id, name, host, port, plugin_ref, plugin_version, credential_ref, created_at, gateway_id, "
+                    "url, scan_from) "
+                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
                     target.target_id,
                     target.tenant_id,
                     target.name,
@@ -31,6 +32,8 @@ class PostgresTargetStore(TargetStoreBase):
                     target.credential_ref,
                     target.created_at,
                     target.gateway_id,
+                    target.url,
+                    target.scan_from,
                 )
             except asyncpg.UniqueViolationError:
                 raise ValueError(f"target_id already exists: {target.target_id}")
@@ -86,4 +89,6 @@ class PostgresTargetStore(TargetStoreBase):
             credential_ref=row["credential_ref"],
             created_at=row["created_at"],
             gateway_id=row["gateway_id"],
+            url=row["url"],
+            scan_from=row["scan_from"],
         )
