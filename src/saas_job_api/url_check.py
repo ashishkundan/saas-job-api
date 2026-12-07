@@ -85,6 +85,7 @@ class SeenCertificate:
     valid_to: datetime
     fingerprint: str  # SHA-256, lower-case hex
     address: str  # the public IP it was read from
+    der: bytes = field(default=b"", repr=False, compare=False)  # the certificate itself
 
 
 @dataclass
@@ -115,7 +116,14 @@ class CloudCheckRefused(Exception):
 
 
 class CloudUnreachable(Exception):
-    """Every public address was tried and the TLS handshake failed."""
+    """Every public address was tried and the TLS handshake failed.
+
+    error_code, as the gateway's TLS scanner reports it: TLS_HANDSHAKE_FAILED
+    when something answered but not with TLS, else TARGET_UNREACHABLE."""
+
+    def __init__(self, message: str, error_code: str = "TARGET_UNREACHABLE"):
+        super().__init__(message)
+        self.error_code = error_code
 
 
 Resolver = Callable[[str, int], Awaitable[list[str]]]
@@ -231,6 +239,7 @@ def describe_certificate(der: bytes, address: str) -> SeenCertificate:
         valid_to=cert.not_valid_after_utc.astimezone(timezone.utc),
         fingerprint=hashlib.sha256(der).hexdigest(),
         address=address,
+        der=der,
     )
 
 
@@ -262,7 +271,13 @@ async def fetch_public_certificate(
             return describe_certificate(der, address)
         except (OSError, ssl.SSLError, asyncio.TimeoutError, ValueError) as exc:
             last = exc
-    raise CloudUnreachable(str(last) if last else "no address answered")
+    if isinstance(last, ssl.SSLError):
+        code = "TLS_HANDSHAKE_FAILED"
+    elif isinstance(last, ValueError):  # a certificate that can't be read
+        code = "PROTOCOL_ERROR"
+    else:
+        code = "TARGET_UNREACHABLE"
+    raise CloudUnreachable(str(last) if last else "no address answered", code)
 
 
 # ── The suggestion ──

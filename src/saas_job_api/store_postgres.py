@@ -188,6 +188,35 @@ class PostgresJobStore(JobStoreBase):
             rows = await conn.fetch("SELECT * FROM jobs WHERE job_id = ANY($1)", chosen_ids)
         return [self._row_to_record(row) for row in rows]
 
+    async def claim_assigned(self, *, worker_id: str, max_jobs: int) -> list[JobRecord]:
+        """Jobs tied to this worker, any tenant. SKIP LOCKED: two API
+        replicas running the cloud scanner never take the same job."""
+        now = self.clock.now()
+        reservation_until = now + timedelta(seconds=self.reservation_ttl_seconds)
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                rows = await conn.fetch(
+                    "SELECT job_id FROM jobs WHERE (state = 'AVAILABLE' OR "
+                    "(state = 'RESERVED' AND reservation_until <= $2)) "
+                    "AND assigned_gateway_id = $3 "
+                    "ORDER BY priority DESC, scheduled_at ASC, job_id ASC LIMIT $1 FOR UPDATE SKIP LOCKED",
+                    max(max_jobs, 0), now, worker_id,
+                )
+                chosen_ids = [row["job_id"] for row in rows]
+                for job_id in chosen_ids:
+                    await conn.execute(
+                        "UPDATE jobs SET state = 'RESERVED', reserved_by = $1, "
+                        "reservation_until = $2, receipt_token = $3, "
+                        "delivery_attempts = delivery_attempts + 1, updated_at = $4 "
+                        "WHERE job_id = $5",
+                        worker_id, reservation_until, secrets.token_urlsafe(24), datetime.now(tz=None), job_id,
+                    )
+        if not chosen_ids:
+            return []
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch("SELECT * FROM jobs WHERE job_id = ANY($1)", chosen_ids)
+        return [self._row_to_record(row) for row in rows]
+
     async def acknowledge(
         self,
         *,

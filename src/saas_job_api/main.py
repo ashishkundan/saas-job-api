@@ -29,7 +29,9 @@ from .gateway_operational_config_store_postgres import PostgresGatewayOperationa
 from .identity import AdminPrincipal, AdminRole
 from .inventory_store_memory import MemoryInventoryStore
 from .inventory_store_postgres import PostgresInventoryStore
+from .cloud_scanner import CloudScanner
 from .orchestrator.scheduler_tick import start_scheduler_loop
+from .url_check import system_resolve, tls_handshake
 from .passwords import hash_password
 from .gateway_bundle import AzureBundleSource
 from .registry_credentials import AzureAcrTokenIssuer
@@ -191,6 +193,25 @@ def create_app(*, settings: Settings | None = None, clock: Clock | None = None) 
                 )
             )
 
+        app.state.cloud_scanner_shutdown_event = asyncio.Event()
+        app.state.cloud_scanner_task = None
+        if cfg.cloud_scanner_enabled:
+            scanner = CloudScanner(
+                job_store=app.state.store,
+                target_store=app.state.target_store,
+                inventory_store=app.state.inventory_store,
+                audit_store=app.state.audit_store,
+                clock=app.state.clock,
+                resolve=system_resolve,
+                connect=tls_handshake,
+                allowed_ports=frozenset(cfg.url_check_ports),
+                timeout=cfg.url_check_timeout_seconds,
+                batch_size=cfg.cloud_scanner_batch_size,
+                interval_seconds=cfg.cloud_scanner_interval_seconds,
+                orphaned_job_sla_seconds=cfg.orphaned_job_sla_seconds,
+            )
+            app.state.cloud_scanner_task = asyncio.create_task(scanner.run(app.state.cloud_scanner_shutdown_event))
+
         app.state.audit_retention_shutdown_event = asyncio.Event()
         app.state.audit_retention_task = None
         if cfg.audit_retention_sweep_enabled:
@@ -208,6 +229,9 @@ def create_app(*, settings: Settings | None = None, clock: Clock | None = None) 
         if app.state.scheduler_task is not None:
             app.state.scheduler_shutdown_event.set()
             await app.state.scheduler_task
+        if app.state.cloud_scanner_task is not None:
+            app.state.cloud_scanner_shutdown_event.set()
+            await app.state.cloud_scanner_task
         if app.state.audit_retention_task is not None:
             app.state.audit_retention_shutdown_event.set()
             await app.state.audit_retention_task
