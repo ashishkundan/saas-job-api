@@ -3,15 +3,15 @@ authenticated_admin_principal/require_role verify (open question #9)."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 
 from ..audit import record_audit_event
 from ..audit_store_base import AuditLogStoreBase
-from ..auth import get_settings
+from ..auth import authenticated_admin_principal_allow_password_change, get_settings
 from ..client_info import caller_detail
 from ..config import Settings
 from ..errors import UnauthorizedError
-from ..jwt_tokens import issue_token
+from ..jwt_tokens import TokenClaims, issue_token
 from ..models.registration import AdminLoginRequest, AdminLoginResponse
 from ..passwords import verify_password
 from ..rbac_store_base import RbacStoreBase
@@ -92,3 +92,28 @@ async def login(
         tenantId=principal.tenant_id,
         mustChangePassword=principal.must_change_password,
     )
+
+
+@router.post("/logout", status_code=204)
+async def logout(
+    request: Request,
+    claims: TokenClaims = Depends(authenticated_admin_principal_allow_password_change),
+    store: RbacStoreBase = Depends(get_rbac_store),
+    audit_store: AuditLogStoreBase = Depends(get_audit_store),
+    clock: Clock = Depends(get_clock),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """The portal's Sign out: records who signed out, from where, in the audit
+    log (the counterpart of ADMIN_LOGIN_SUCCEEDED, same actor = username). The
+    token is short-lived and stateless, so it is not revoked here; the portal
+    forgets it. A user who must still change a temporary password can sign out too."""
+    principal = await store.get_by_id(claims.subject)
+    await record_audit_event(
+        audit_store,
+        event_type="ADMIN_LOGOUT",
+        actor=principal.username if principal else claims.subject,
+        tenant_id=claims.tenant_id,
+        now=clock.now(),
+        detail=caller_detail(request, settings.client_ip_proxy_hops),
+    )
+    return Response(status_code=204)
