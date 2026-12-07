@@ -109,6 +109,12 @@ class Settings(BaseSettings):
     url_check_ports: list[int] = Field(default_factory=lambda: [443, 8443])
     url_check_timeout_seconds: float = Field(default=5.0, gt=0, le=15)
     url_check_per_minute: int = Field(default=20, ge=1, le=600)
+    # Batches (url-check/batch, targets/website/bulk): up to url_check_batch_max
+    # URLs each, checked url_check_concurrency at a time; a batch counts once
+    # against its own per-customer limit.
+    url_check_batch_max: int = Field(default=50, ge=1, le=200)
+    url_check_concurrency: int = Field(default=5, ge=1, le=20)
+    url_check_batches_per_minute: int = Field(default=5, ge=1, le=120)
     # URL monitoring step 2 (cloud_scanner.py): the cloud scanner runs the scans
     # of websites checked from the cloud - how often it looks for jobs and how
     # many it runs at once. Uses url_check_ports and url_check_timeout_seconds.

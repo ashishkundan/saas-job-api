@@ -48,3 +48,23 @@ class UrlCheckResponse(BaseModel):
     certificate: UrlCheckCertificate | None = None
     # Ports the cloud is allowed to check.
     cloud_ports: list[int] = Field(alias="cloudPorts")
+
+
+class UrlCheckBatchRequest(BaseModel):
+    # The upper bound is settings.url_check_batch_max (checked in the router).
+    urls: list[str] = Field(min_length=1, max_length=200)
+
+
+class UrlCheckBatchItem(BaseModel):
+    # What was sent, as sent.
+    input: str
+    # The check, or why the text couldn't be checked (not a usable https:// address).
+    check: UrlCheckResponse | None = None
+    error: str | None = None
+
+
+class UrlCheckBatchResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    results: list[UrlCheckBatchItem]
+    cloud_ports: list[int] = Field(alias="cloudPorts")
