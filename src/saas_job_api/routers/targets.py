@@ -31,6 +31,9 @@ from ..models.tenancy import (
     TargetCreateRequest,
     TargetResponse,
     TargetUpdateRequest,
+    WebsiteBulkCreateRequest,
+    WebsiteBulkCreateResponse,
+    WebsiteBulkResult,
     WebsiteTargetCreateRequest,
 )
 from ..plugin_store_base import PluginStoreBase
@@ -39,7 +42,7 @@ from ..store_base import JobStoreBase
 from ..target_store_base import TargetStoreBase
 from ..tenancy import SCAN_FROM_CLOUD, Target, new_target_id, resolve_plugin_version
 from ..url_check import UrlError, check_url, parse_url
-from .url_check import cloud_limiter, cloud_network
+from .url_check import batch_limiter, check_many, cloud_limiter, cloud_network
 from ..time_provider import Clock
 
 router = APIRouter(prefix="/admin/v1/tenants/{tenant_id}/targets", tags=["targets"])
@@ -219,6 +222,100 @@ async def create_website_target(
         detail={"url": parsed.url, "scanFrom": body.scan_from},
     )
     return _to_response(target, pins)
+
+
+@router.post("/website/bulk", response_model=WebsiteBulkCreateResponse)
+async def create_website_targets_bulk(
+    tenant_id: str,
+    body: WebsiteBulkCreateRequest,
+    request: Request,
+    store: TargetStoreBase = Depends(get_target_store),
+    audit_store: AuditLogStoreBase = Depends(get_audit_store),
+    clock: Clock = Depends(get_clock),
+    claims: TokenClaims = Depends(require_any_role(*_WRITE_ROLES)),
+    plugin_store: PluginStoreBase = Depends(get_plugin_store),
+    gateway_store: GatewayStoreBase = Depends(get_gateway_store),
+    settings: Settings = Depends(get_settings),
+) -> WebsiteBulkCreateResponse:
+    """Many websites at once, each checked from the cloud or a gateway. The
+    scan type and gateway are checked once for all; each cloud website must
+    pass the same public-only check as one added alone. One result per item:
+    created, exists (already added that way) or failed (with the reason)."""
+    require_tenant_access(claims, tenant_id)
+    if len(body.websites) > 2 * settings.url_check_batch_max:
+        raise BadRequestError(f"Add up to {settings.url_check_batch_max} websites at a time.")
+    pins = await plugin_store.pinned_versions(tenant_id)
+    if TLS_PLUGIN not in pins:
+        raise BadRequestError("Turn on the TLS endpoint scan type for this customer first: websites are checked with it.")
+    if pins[TLS_PLUGIN] is None:
+        raise BadRequestError(f"tenant {tenant_id} has no pinned version of {TLS_PLUGIN}")
+    wants_cloud = any(w.scan_from == SCAN_FROM_CLOUD for w in body.websites)
+    if wants_cloud:
+        if not settings.url_check_enabled:
+            raise NotConfiguredError("Checking websites from the cloud is turned off")
+        if not batch_limiter(request, settings).allow(tenant_id):
+            raise TooManyRequestsError("Too many checks for this customer. Wait a minute and try again.")
+    if body.gateway_id is not None and any(w.scan_from != SCAN_FROM_CLOUD for w in body.websites):
+        await check_gateway_for_target(
+            gateway_store, settings, tenant_id=tenant_id, gateway_id=body.gateway_id, plugin_ref=TLS_PLUGIN
+        )
+
+    results: list[WebsiteBulkResult | None] = [None] * len(body.websites)
+    parsed: dict[int, object] = {}
+    for i, item in enumerate(body.websites):
+        try:
+            parsed[i] = parse_url(item.url)
+        except UrlError as exc:
+            results[i] = WebsiteBulkResult(url=item.url, scan_from=item.scan_from, status="failed", message=str(exc))
+
+    cloud_rows = [i for i in parsed if body.websites[i].scan_from == SCAN_FROM_CLOUD]
+    for i, check in zip(cloud_rows, await check_many(request, settings, [parsed[i] for i in cloud_rows])):
+        if check.reason not in _CLOUD_OK:
+            results[i] = WebsiteBulkResult(url=check.url, scan_from=SCAN_FROM_CLOUD, status="failed", message=check.message)
+
+    taken = {(t.url, t.scan_from) for t in await store.list_by_tenant(tenant_id) if t.url}
+    now = clock.now()
+    for i, item in enumerate(body.websites):
+        if results[i] is not None:
+            continue
+        url = parsed[i]
+        if (url.url, item.scan_from) in taken:
+            results[i] = WebsiteBulkResult(url=url.url, scan_from=item.scan_from, status="exists")
+            continue
+        target = Target(
+            target_id=new_target_id(),
+            tenant_id=tenant_id,
+            name=(item.name or "").strip() or url.url.removeprefix("https://"),
+            host=url.host,
+            port=url.port,
+            plugin_ref=TLS_PLUGIN,
+            plugin_version=None,
+            credential_ref=None,
+            created_at=now,
+            gateway_id=None if item.scan_from == SCAN_FROM_CLOUD else body.gateway_id,
+            url=url.url,
+            scan_from=item.scan_from,
+        )
+        try:
+            await store.create(target)
+        except ValueError as exc:
+            results[i] = WebsiteBulkResult(url=url.url, scan_from=item.scan_from, status="failed", message=str(exc))
+            continue
+        taken.add((url.url, item.scan_from))
+        await record_audit_event(
+            audit_store, event_type="TARGET_CREATED", actor=claims.subject,
+            tenant_id=tenant_id, resource_type="target", resource_id=target.target_id, now=now,
+            detail={"url": url.url, "scanFrom": item.scan_from, "bulk": True},
+        )
+        results[i] = WebsiteBulkResult(url=url.url, scan_from=item.scan_from, status="created", target_id=target.target_id)
+
+    done = [r for r in results if r is not None]
+    return WebsiteBulkCreateResponse(
+        created=sum(r.status == "created" for r in done),
+        existing=sum(r.status == "exists" for r in done),
+        failed=sum(r.status == "failed" for r in done),
+        results=done,
+    )
 
 
 @router.post("/bulk", response_model=TargetBulkCreateResponse)

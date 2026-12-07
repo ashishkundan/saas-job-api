@@ -94,6 +94,43 @@ class WebsiteTargetCreateRequest(BaseModel):
     gateway_id: str | None = Field(default=None, alias="gatewayId", max_length=100)
 
 
+class WebsiteBulkItem(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    url: str = Field(min_length=1, max_length=2048)
+    scan_from: Literal["cloud", "gateway"] = Field(alias="scanFrom")
+    name: str | None = Field(default=None, max_length=200)
+
+
+class WebsiteBulkCreateRequest(BaseModel):
+    """Add many websites at once (a "Both" website is two items, one per route)."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    websites: list[WebsiteBulkItem] = Field(min_length=1, max_length=400)
+    # For the gateway items: the one gateway that checks them; omit = any.
+    gateway_id: str | None = Field(default=None, alias="gatewayId", max_length=100)
+
+
+class WebsiteBulkResult(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    url: str
+    scan_from: Literal["cloud", "gateway"] = Field(alias="scanFrom")
+    status: Literal["created", "exists", "failed"]
+    target_id: str | None = Field(default=None, alias="targetId")
+    message: str | None = None
+
+
+class WebsiteBulkCreateResponse(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    created: int
+    existing: int
+    failed: int
+    results: list[WebsiteBulkResult]
+
+
 class TargetUpdateRequest(BaseModel):
     """PATCH a target: "gatewayId" ties it to one gateway (null = any)."""
 
