@@ -47,6 +47,8 @@ def make_test_settings(**overrides: object) -> Settings:
         # explicitly; every other test would otherwise spin up an unused
         # background task per app fixture for no reason.
         "scheduler_enabled": False,
+        # Likewise the cloud scanner (test_cloud_scanner.py drives it directly).
+        "cloud_scanner_enabled": False,
     }
     defaults.update(overrides)
     return Settings(**defaults)

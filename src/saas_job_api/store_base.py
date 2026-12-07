@@ -103,6 +103,13 @@ class JobStoreBase(ABC):
         pass
 
     @abstractmethod
+    async def claim_assigned(self, *, worker_id: str, max_jobs: int) -> list[JobRecord]:
+        """Claim up to max_jobs jobs tied to this worker (assigned_gateway_id
+        == worker_id), in any tenant - the CertVision360 cloud scanner serves
+        every customer. Never takes an untied job: those belong to gateways.
+        Same reservation semantics as claim()."""
+        raise NotImplementedError
+
     async def acknowledge(
         self,
         *,

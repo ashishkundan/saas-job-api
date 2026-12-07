@@ -171,6 +171,21 @@ class MemoryJobStore(JobStoreBase):
                 job.delivery_attempts += 1
             return list(chosen)
 
+    async def claim_assigned(self, *, worker_id: str, max_jobs: int) -> list[JobRecord]:
+        async with self._lock:
+            now = self.clock.now()
+            eligible = [job for job in self._jobs.values() if job.is_eligible(now) and job.assigned_gateway_id == worker_id]
+            eligible.sort(key=lambda job: (-job.priority, job.scheduled_at, job.job_id))
+            chosen = eligible[: max(max_jobs, 0)]
+            reservation_until = now + timedelta(seconds=self.reservation_ttl_seconds)
+            for job in chosen:
+                job.state = JobState.RESERVED
+                job.reserved_by = worker_id
+                job.reservation_until = reservation_until
+                job.receipt_token = secrets.token_urlsafe(24)
+                job.delivery_attempts += 1
+            return list(chosen)
+
     async def acknowledge(
         self,
         *,

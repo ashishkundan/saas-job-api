@@ -109,6 +109,12 @@ class Settings(BaseSettings):
     url_check_ports: list[int] = Field(default_factory=lambda: [443, 8443])
     url_check_timeout_seconds: float = Field(default=5.0, gt=0, le=15)
     url_check_per_minute: int = Field(default=20, ge=1, le=600)
+    # URL monitoring step 2 (cloud_scanner.py): the cloud scanner runs the scans
+    # of websites checked from the cloud - how often it looks for jobs and how
+    # many it runs at once. Uses url_check_ports and url_check_timeout_seconds.
+    cloud_scanner_enabled: bool = True
+    cloud_scanner_interval_seconds: float = Field(default=15.0, gt=0)
+    cloud_scanner_batch_size: int = Field(default=5, ge=1, le=50)
 
     # Phase 2.7: audit log retention. audit_events is append-only (no
     # update, ever) - retention_days is a floor, not a ceiling: a
