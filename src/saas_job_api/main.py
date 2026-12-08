@@ -40,7 +40,7 @@ from .rbac_store_memory import MemoryRbacStore
 from .rbac_store_postgres import PostgresRbacStore
 from .registration_store_memory import MemoryRegistrationStore
 from .registration_store_postgres import PostgresRegistrationStore
-from .routers import admin, admin_auth, alerts, audit, certificates, costs, diagnostics, gateway, gateway_bundle, gateway_config, gateways, heartbeat, platform_admins, plugins, registration, results, scan_history, schedules, subscription, targets, tenants, url_check, users
+from .routers import admin, admin_auth, alerts, audit, certificates, costs, diagnostics, gateway, gateway_bundle, gateway_config, gateways, health_report, heartbeat, platform_admins, plugins, registration, results, scan_history, schedules, subscription, targets, tenants, url_check, users
 from .schedule_store_memory import MemoryScheduleStore
 from .schedule_store_postgres import PostgresScheduleStore
 from .alert_handling_store import MemoryAlertHandlingStore, PostgresAlertHandlingStore
@@ -282,6 +282,7 @@ def create_app(*, settings: Settings | None = None, clock: Clock | None = None) 
     app.include_router(gateways.router)
     app.include_router(gateway_bundle.router)
     app.include_router(costs.router)
+    app.include_router(health_report.router)
     app.include_router(certificates.router)
     app.include_router(scan_history.router)
     app.include_router(diagnostics.router)
