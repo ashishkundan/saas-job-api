@@ -85,6 +85,16 @@ class Settings(BaseSettings):
     cost_subscription_id: str = ""
     cost_use_azure_cli: bool = False
 
+    # Cloud connectors (Azure / AWS / GCP accounts scanned from the cloud):
+    # the Key Vault their secrets (Azure client secrets, GCP keys) are kept
+    # in, read and written with the API's managed identity ("Key Vault
+    # Secrets Officer" on the vault). Unset -> saving a connector that needs
+    # a secret answers 503 (not configured). aws_principal_arn: the AWS
+    # identity customers let assume their read-only role (phase 4).
+    connector_key_vault_name: str = ""
+    aws_principal_arn: str = ""
+    connector_tests_per_minute: int = 10
+
     # Phase 1.4: GatewayStatus derivation thresholds (settings, not
     # hard-coded, per the doc's explicit guidance). Assumes a ~60s Gateway
     # heartbeat interval by default: one missed beat -> DEGRADED, five

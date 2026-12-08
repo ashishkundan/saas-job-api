@@ -18,9 +18,24 @@ class CertificateLocation(BaseModel):
     host: str | None = None
     port: int | None = None
     # "gateway": found by a scan (target_id set); "manual": added by hand
-    # (manual_id set, name = its display name).
-    kind: Literal["gateway", "manual"] = "gateway"
+    # (manual_id set, name = its display name); "cloud": found in a cloud
+    # account by a cloud connector (target_id = the connector's target).
+    kind: Literal["gateway", "manual", "cloud"] = "gateway"
     manual_id: str | None = Field(default=None, alias="manualId")
+    cloud: CloudLocation | None = None
+
+
+class CloudLocation(BaseModel):
+    """Where in a cloud account a certificate was found."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    provider: str
+    account: str | None = None
+    region: str | None = None
+    service: str
+    resource_id: str = Field(alias="resourceId")
+    name: str | None = None
 
 
 class ManualInfo(BaseModel):
@@ -69,3 +84,6 @@ class CertificateSummary(BaseModel):
     targets_total: int = Field(alias="targetsTotal")
     last_scan_at: datetime | None = Field(default=None, alias="lastScanAt")
     next_expiry_at: datetime | None = Field(default=None, alias="nextExpiryAt")
+
+
+CertificateLocation.model_rebuild()

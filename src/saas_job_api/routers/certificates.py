@@ -23,7 +23,7 @@ from ..inventory_store_base import InventoryStoreBase
 from ..jwt_tokens import TokenClaims
 from ..manual_cert_store import ManualCertificateStoreBase
 from ..manual_certs import ManualCertificate
-from ..models.certificates import CertificateItem, CertificateLocation, CertificateStatus, CertificateSummary, ManualInfo
+from ..models.certificates import CertificateItem, CertificateLocation, CertificateStatus, CertificateSummary, CloudLocation, ManualInfo
 from ..target_store_base import TargetStoreBase
 from ..tenancy import Target
 from ..tenant_store_base import TenantStoreBase
@@ -78,6 +78,10 @@ def _days_left(valid_to: datetime, now: datetime) -> int:
     return (valid_to - now) // timedelta(days=1)
 
 
+def _resource(record: CertificateRecord) -> str | None:
+    return str(record.location.get("resourceId")) if record.source == "cloud_connector" and record.location else None
+
+
 def manual_key(cert: ManualCertificate) -> str:
     """The grouping key (and stand-in fingerprint) of a manual certificate."""
     return cert.fingerprint.lower() if cert.fingerprint else f"manual:{cert.certificate_id}"
@@ -100,13 +104,29 @@ def build_inventory(
     for key in list(by_fingerprint) + [k for k in manual_by_key if k not in by_fingerprint]:
         group = by_fingerprint.get(key, [])
         added = manual_by_key.get(key)
-        seen: set[str | None] = set()
+        seen: set[tuple[str | None, str | None]] = set()
         locations: list[CertificateLocation] = []
-        for record in sorted(group, key=lambda r: (r.target_id or "")):
-            if record.target_id in seen:
+        for record in sorted(group, key=lambda r: (r.target_id or "", _resource(r) or "")):
+            # One place per target, or per cloud resource for a cloud connector.
+            place = (record.target_id, _resource(record))
+            if place in seen:
                 continue
-            seen.add(record.target_id)
+            seen.add(place)
             target = targets.get(record.target_id or "")
+            if record.source == "cloud_connector" and record.location:
+                loc = record.location
+                locations.append(
+                    CertificateLocation(
+                        targetId=record.target_id,
+                        name=loc.get("name") or (target.name if target else None),
+                        kind="cloud",
+                        cloud=CloudLocation(
+                            provider=str(loc.get("provider") or ""), account=loc.get("account"), region=loc.get("region"),
+                            service=str(loc.get("service") or ""), resourceId=str(loc.get("resourceId") or ""), name=loc.get("name"),
+                        ),
+                    )
+                )
+                continue
             locations.append(
                 CertificateLocation(
                     targetId=record.target_id,

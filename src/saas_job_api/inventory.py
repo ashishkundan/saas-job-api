@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 
 
 @dataclass(slots=True, frozen=True)
@@ -33,6 +34,11 @@ class CertificateRecord:
     valid_to: datetime
     fingerprint: str
     received_at: datetime
+    # "gateway" (a gateway's scan, or a cloud website check) or
+    # "cloud_connector"; for the latter, where in the cloud account it was
+    # found: provider, account, region, service, resourceId, name.
+    source: str = "gateway"
+    location: dict[str, Any] | None = None
 
 
 @dataclass(slots=True, frozen=True)

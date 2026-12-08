@@ -40,11 +40,13 @@ from .rbac_store_memory import MemoryRbacStore
 from .rbac_store_postgres import PostgresRbacStore
 from .registration_store_memory import MemoryRegistrationStore
 from .registration_store_postgres import PostgresRegistrationStore
-from .routers import admin, admin_auth, alerts, audit, certificates, costs, diagnostics, gateway, gateway_bundle, gateway_config, gateways, health_report, heartbeat, manual_certs, platform_admins, plugins, registration, results, scan_history, schedules, subscription, targets, tenants, url_check, users
+from .routers import admin, admin_auth, alerts, audit, certificates, cloud_connectors, costs, diagnostics, gateway, gateway_bundle, gateway_config, gateways, health_report, heartbeat, manual_certs, platform_admins, plugins, registration, results, scan_history, schedules, subscription, targets, tenants, url_check, users
 from .schedule_store_memory import MemoryScheduleStore
 from .schedule_store_postgres import PostgresScheduleStore
 from .alert_handling_store import MemoryAlertHandlingStore, PostgresAlertHandlingStore
 from .manual_cert_store import MemoryManualCertificateStore, PostgresManualCertificateStore
+from .cloud_connector_store import MemoryCloudConnectorStore, PostgresCloudConnectorStore
+from .secret_store import KeyVaultSecretStore, MemorySecretStore
 from .store import create_store, close_store, new_job_id, new_correlation_id
 from .plugin_store_memory import MemoryPluginStore
 from .plugin_store_postgres import PostgresPluginStore
@@ -139,6 +141,7 @@ def create_app(*, settings: Settings | None = None, clock: Clock | None = None) 
             app.state.gateway_store = PostgresGatewayStore(pool)
             app.state.alert_handling_store = PostgresAlertHandlingStore(pool)
             app.state.manual_certificate_store = PostgresManualCertificateStore(pool)
+            app.state.cloud_connector_store = PostgresCloudConnectorStore(pool)
         else:
             app.state.registration_store = MemoryRegistrationStore()
             app.state.rbac_store = MemoryRbacStore()
@@ -153,6 +156,19 @@ def create_app(*, settings: Settings | None = None, clock: Clock | None = None) 
             app.state.gateway_store = MemoryGatewayStore()
             app.state.alert_handling_store = MemoryAlertHandlingStore()
             app.state.manual_certificate_store = MemoryManualCertificateStore()
+            app.state.cloud_connector_store = MemoryCloudConnectorStore()
+
+        # Cloud connector secrets: Key Vault when configured; in memory only
+        # when running without a database (tests, local development).
+        if cfg.connector_key_vault_name:
+            app.state.secret_store = KeyVaultSecretStore(cfg.connector_key_vault_name, client_id=cfg.managed_identity_client_id or None)
+        elif not cfg.database_url:
+            app.state.secret_store = MemorySecretStore()
+        else:
+            app.state.secret_store = None
+        # One collector per provider, added as each ships (phases 3-5).
+        if not hasattr(app.state, "cloud_collectors"):
+            app.state.cloud_collectors = {}
 
         app.state.registry_issuer = (
             AzureAcrTokenIssuer(
@@ -222,6 +238,9 @@ def create_app(*, settings: Settings | None = None, clock: Clock | None = None) 
                 batch_size=cfg.cloud_scanner_batch_size,
                 interval_seconds=cfg.cloud_scanner_interval_seconds,
                 orphaned_job_sla_seconds=cfg.orphaned_job_sla_seconds,
+                connector_store=app.state.cloud_connector_store,
+                secret_store=app.state.secret_store,
+                collectors=app.state.cloud_collectors,
             )
             app.state.cloud_scanner_task = asyncio.create_task(scanner.run(app.state.cloud_scanner_shutdown_event))
 
@@ -287,6 +306,7 @@ def create_app(*, settings: Settings | None = None, clock: Clock | None = None) 
     app.include_router(costs.router)
     app.include_router(health_report.router)
     app.include_router(manual_certs.router)
+    app.include_router(cloud_connectors.router)
     app.include_router(certificates.router)
     app.include_router(scan_history.router)
     app.include_router(diagnostics.router)
