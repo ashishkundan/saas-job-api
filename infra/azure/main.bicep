@@ -59,6 +59,9 @@ param corsAllowOrigins string = ''
 @description('Anchored regex of extra allowed browser origins (e.g. the portal pull-request previews). Empty: none.')
 param corsAllowOriginRegex string = ''
 
+@description('Running cost page for platform admins: give the API identity read-only cost and resource access to this subscription.')
+param costReport bool = false
+
 @description('Principal id of the gateway-bundle release workflow identity (uploads bundles). Empty: none yet.')
 param bundlePublisherPrincipalId string = ''
 
@@ -140,6 +143,14 @@ module bundles 'modules/bundles.bicep' = {
   }
 }
 
+// Running cost page: read-only access to the subscription's costs and resources.
+module costAccess 'modules/cost-access.bicep' = if (costReport) {
+  name: 'cv360-cost-access-${env}'
+  params: {
+    apiPrincipalId: security.outputs.apiIdentityPrincipalId
+  }
+}
+
 module app 'modules/app.bicep' = {
   name: 'cv360-app'
   scope: resourceGroup(names.app)
@@ -160,6 +171,7 @@ module app 'modules/app.bicep' = {
     corsAllowOrigins: corsAllowOrigins
     corsAllowOriginRegex: corsAllowOriginRegex
     bundleStorageAccount: bundles.outputs.accountName
+    costSubscriptionId: costReport ? subscription().subscriptionId : ''
   }
 }
 

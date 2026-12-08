@@ -25,6 +25,8 @@ param gatewayEnrolment bool = true
 param pluginRepository string = 'cde-plugins'
 @description('Storage account holding the gateway installation bundles (modules/bundles.bicep). Empty: portal bundle downloads off.')
 param bundleStorageAccount string = ''
+@description('Subscription whose costs the running cost page shows (modules/cost-access.bicep). Empty: the page answers 503.')
+param costSubscriptionId string = ''
 
 var acrPull = '7f951dda-4ed3-4680-a7ca-43fe172d538d' // AcrPull (built-in)
 var acrId = resourceId(subscription().subscriptionId, acrResourceGroup, 'Microsoft.ContainerRegistry/registries', acrName)
@@ -70,6 +72,13 @@ var enrolmentSettings = gatewayEnrolment ? [
 var bundleSettings = empty(bundleStorageAccount) ? [] : concat(
   [{ name: 'SAAS_JOB_API_BUNDLE_STORAGE_ACCOUNT', value: bundleStorageAccount }],
   gatewayEnrolment ? [] : [{ name: 'SAAS_JOB_API_MANAGED_IDENTITY_CLIENT_ID', value: reference(identityId, '2023-01-31').clientId }]
+)
+
+// Running cost page: which subscription to read. The API signs in with its
+// identity, so it needs the client id too.
+var costSettings = empty(costSubscriptionId) ? [] : concat(
+  [{ name: 'SAAS_JOB_API_COST_SUBSCRIPTION_ID', value: costSubscriptionId }],
+  gatewayEnrolment || !empty(bundleStorageAccount) ? [] : [{ name: 'SAAS_JOB_API_MANAGED_IDENTITY_CLIENT_ID', value: reference(identityId, '2023-01-31').clientId }]
 )
 
 var secretEnv = [for s in vaultSecrets: { name: s.env, secretRef: s.name }]
@@ -127,7 +136,7 @@ resource api 'Microsoft.App/containerApps@2024-03-01' = {
           name: 'api'
           image: apiImage
           resources: { cpu: json('0.5'), memory: '1Gi' }
-          env: concat(settings, enrolmentSettings, bundleSettings, secretEnv)
+          env: concat(settings, enrolmentSettings, bundleSettings, costSettings, secretEnv)
           probes: [
             { type: 'Liveness', httpGet: { path: '/healthz', port: 8080 }, periodSeconds: 30 }
             { type: 'Readiness', httpGet: { path: '/healthz', port: 8080 }, periodSeconds: 10 }
