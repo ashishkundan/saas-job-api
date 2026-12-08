@@ -77,6 +77,14 @@ class Settings(BaseSettings):
     bundle_storage_account: str = ""
     bundle_container: str = "gateway-bundles"
 
+    # Settings > Running cost (platform admins): the Azure subscription whose
+    # costs are shown. The API's managed identity needs "Cost Management
+    # Reader" (and "Reader" for resource status) on it. Unset -> 503.
+    # cost_use_azure_cli: local development only - use the signed-in Azure
+    # CLI user when there is no managed identity.
+    cost_subscription_id: str = ""
+    cost_use_azure_cli: bool = False
+
     # Phase 1.4: GatewayStatus derivation thresholds (settings, not
     # hard-coded, per the doc's explicit guidance). Assumes a ~60s Gateway
     # heartbeat interval by default: one missed beat -> DEGRADED, five
