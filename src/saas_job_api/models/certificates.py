@@ -17,6 +17,24 @@ class CertificateLocation(BaseModel):
     name: str | None = None
     host: str | None = None
     port: int | None = None
+    # "gateway": found by a scan (target_id set); "manual": added by hand
+    # (manual_id set, name = its display name).
+    kind: Literal["gateway", "manual"] = "gateway"
+    manual_id: str | None = Field(default=None, alias="manualId")
+
+
+class ManualInfo(BaseModel):
+    """For a certificate added by hand: who added it and how."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    certificate_id: str = Field(alias="certificateId")
+    display_name: str = Field(alias="displayName")
+    method: Literal["upload", "paste", "entered"]
+    owner: str | None = None
+    notes: str | None = None
+    created_by_name: str | None = Field(default=None, alias="createdByName")
+    created_at: datetime = Field(alias="createdAt")
 
 
 class CertificateItem(BaseModel):
@@ -33,6 +51,9 @@ class CertificateItem(BaseModel):
     status: CertificateStatus
     locations: list[CertificateLocation]
     last_seen_at: datetime = Field(alias="lastSeenAt")
+    # Set when the certificate was added by hand (also when a scan found it too).
+    # One entered by hand has no fingerprint: "manual:<certificateId>" stands in.
+    manual: ManualInfo | None = None
 
 
 class CertificateSummary(BaseModel):

@@ -21,7 +21,9 @@ from ..errors import NotFoundError
 from ..inventory import CertificateRecord
 from ..inventory_store_base import InventoryStoreBase
 from ..jwt_tokens import TokenClaims
-from ..models.certificates import CertificateItem, CertificateLocation, CertificateStatus, CertificateSummary
+from ..manual_cert_store import ManualCertificateStoreBase
+from ..manual_certs import ManualCertificate
+from ..models.certificates import CertificateItem, CertificateLocation, CertificateStatus, CertificateSummary, ManualInfo
 from ..target_store_base import TargetStoreBase
 from ..tenancy import Target
 from ..tenant_store_base import TenantStoreBase
@@ -54,6 +56,10 @@ def get_clock(request: Request) -> Clock:
     return request.app.state.clock
 
 
+def get_manual_store(request: Request) -> ManualCertificateStoreBase:
+    return request.app.state.manual_certificate_store
+
+
 async def _require_tenant(tenant_store: TenantStoreBase, claims: TokenClaims, tenant_id: str) -> None:
     require_tenant_access(claims, tenant_id)
     if await tenant_store.get(tenant_id) is None:
@@ -72,16 +78,28 @@ def _days_left(valid_to: datetime, now: datetime) -> int:
     return (valid_to - now) // timedelta(days=1)
 
 
-def build_inventory(records: list[CertificateRecord], targets: dict[str, Target], now: datetime) -> list[CertificateItem]:
-    """One item per certificate (fingerprint), with every target it's on;
-    soonest expiry first."""
+def manual_key(cert: ManualCertificate) -> str:
+    """The grouping key (and stand-in fingerprint) of a manual certificate."""
+    return cert.fingerprint.lower() if cert.fingerprint else f"manual:{cert.certificate_id}"
+
+
+def build_inventory(
+    records: list[CertificateRecord],
+    targets: dict[str, Target],
+    now: datetime,
+    manual: list[ManualCertificate] | tuple[ManualCertificate, ...] = (),
+) -> list[CertificateItem]:
+    """One item per certificate (fingerprint), with every target it's on
+    and, if it was added by hand, that too; soonest expiry first."""
     by_fingerprint: dict[str, list[CertificateRecord]] = {}
     for record in records:
         by_fingerprint.setdefault(record.fingerprint.lower(), []).append(record)
+    manual_by_key = {manual_key(m): m for m in manual}
 
     items: list[CertificateItem] = []
-    for group in by_fingerprint.values():
-        newest = max(group, key=lambda r: r.received_at)
+    for key in list(by_fingerprint) + [k for k in manual_by_key if k not in by_fingerprint]:
+        group = by_fingerprint.get(key, [])
+        added = manual_by_key.get(key)
         seen: set[str | None] = set()
         locations: list[CertificateLocation] = []
         for record in sorted(group, key=lambda r: (r.target_id or "")):
@@ -97,25 +115,48 @@ def build_inventory(records: list[CertificateRecord], targets: dict[str, Target]
                     port=target.port if target else None,
                 )
             )
+        manual_info = None
+        if added is not None:
+            locations.append(CertificateLocation(targetId=None, name=added.display_name, kind="manual", manualId=added.certificate_id))
+            manual_info = ManualInfo(
+                certificateId=added.certificate_id, displayName=added.display_name, method=added.method,
+                owner=added.owner, notes=added.notes, createdByName=added.created_by_name, createdAt=added.created_at,
+            )
+        if group:
+            newest = max(group, key=lambda r: r.received_at)
+            fields = dict(
+                fingerprint=newest.fingerprint, subject=newest.subject, issuer=newest.issuer,
+                serialNumber=newest.serial_number, validFrom=newest.valid_from, validTo=newest.valid_to,
+                lastSeenAt=newest.received_at,
+            )
+        else:
+            assert added is not None
+            fields = dict(
+                fingerprint=added.fingerprint or key, subject=added.subject, issuer=added.issuer,
+                serialNumber=added.serial_number, validFrom=added.valid_from, validTo=added.valid_to,
+                lastSeenAt=added.updated_at,
+            )
+        valid_to = fields["validTo"]
         items.append(
             CertificateItem(
-                fingerprint=newest.fingerprint,
-                subject=newest.subject,
-                issuer=newest.issuer,
-                serialNumber=newest.serial_number,
-                validFrom=newest.valid_from,
-                validTo=newest.valid_to,
-                daysLeft=_days_left(newest.valid_to, now),
-                status=_status(newest.valid_to, now),
+                **fields,
+                daysLeft=_days_left(valid_to, now),
+                status=_status(valid_to, now),
                 locations=locations,
-                lastSeenAt=newest.received_at,
+                manual=manual_info,
             )
         )
     items.sort(key=lambda i: (i.valid_to, i.subject))
     return items
 
 
-async def _inventory(tenant_id: str, inventory: InventoryStoreBase, target_store: TargetStoreBase, now: datetime):
+async def _inventory(
+    tenant_id: str,
+    inventory: InventoryStoreBase,
+    target_store: TargetStoreBase,
+    now: datetime,
+    manual_store: ManualCertificateStoreBase | None = None,
+):
     # Diagnostic plugins (e.g. the lab's network probe) report through the
     # results endpoint too, but what they report isn't certificates: they
     # neither count as inventory nor as scan targets.
@@ -126,7 +167,9 @@ async def _inventory(tenant_id: str, inventory: InventoryStoreBase, target_store
         r for r in await inventory.current_by_tenant(tenant_id)
         if r.plugin_id not in NON_CERTIFICATE_PLUGINS and (r.target_id is None or r.target_id in targets)
     ]
-    return records, targets, build_inventory(records, targets, now)
+    # Manual certificates (archived ones left out) join the same inventory.
+    manual = await manual_store.list_by_tenant(tenant_id) if manual_store is not None else []
+    return records, targets, build_inventory(records, targets, now, manual)
 
 
 @router.get("/summary", response_model=CertificateSummary)
@@ -136,11 +179,12 @@ async def certificate_summary(
     target_store: TargetStoreBase = Depends(get_target_store),
     tenant_store: TenantStoreBase = Depends(get_tenant_store),
     clock: Clock = Depends(get_clock),
+    manual_store: ManualCertificateStoreBase = Depends(get_manual_store),
     claims: TokenClaims = Depends(authenticated_admin_principal),
 ) -> CertificateSummary:
     await _require_tenant(tenant_store, claims, tenant_id)
     now = clock.now()
-    records, targets, items = await _inventory(tenant_id, inventory, target_store, now)
+    records, targets, items = await _inventory(tenant_id, inventory, target_store, now, manual_store)
     upcoming = [i.valid_to for i in items if i.status != "expired"]
     return CertificateSummary(
         tenantId=tenant_id,
@@ -165,10 +209,11 @@ async def list_certificates(
     target_store: TargetStoreBase = Depends(get_target_store),
     tenant_store: TenantStoreBase = Depends(get_tenant_store),
     clock: Clock = Depends(get_clock),
+    manual_store: ManualCertificateStoreBase = Depends(get_manual_store),
     claims: TokenClaims = Depends(authenticated_admin_principal),
 ) -> list[CertificateItem]:
     await _require_tenant(tenant_store, claims, tenant_id)
-    _, _, items = await _inventory(tenant_id, inventory, target_store, clock.now())
+    _, _, items = await _inventory(tenant_id, inventory, target_store, clock.now(), manual_store)
     if status is not None:
         items = [i for i in items if i.status == status]
     return items[:limit]
