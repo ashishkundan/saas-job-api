@@ -143,18 +143,11 @@ async def _portal_response(
     )
 
 
-@router.get("", response_model=list[GatewayResponse])
-async def list_gateways(
-    tenant_id: str,
-    store: GatewayStoreBase = Depends(get_gateway_store),
-    health_store: HealthStoreBase = Depends(get_health_store),
-    tenant_store: TenantStoreBase = Depends(get_tenant_store),
-    clock: Clock = Depends(get_clock),
-    settings: Settings = Depends(get_settings),
-    claims: TokenClaims = Depends(authenticated_admin_principal),
+async def gateways_of(
+    tenant_id: str, store: GatewayStoreBase, health_store: HealthStoreBase, settings: Settings, now: datetime
 ) -> list[GatewayResponse]:
-    await _require_tenant(tenant_store, claims, tenant_id)
-    now = clock.now()
+    """A customer's gateways with their current health: the ones added in the
+    portal, then the ones set up by script (also used by the health report)."""
     result = [await _portal_response(g, health_store, settings, now) for g in await store.list_by_tenant(tenant_id)]
 
     portal_ids = {g.gateway_id for g in result}
@@ -175,6 +168,20 @@ async def list_gateways(
             )
         )
     return result
+
+
+@router.get("", response_model=list[GatewayResponse])
+async def list_gateways(
+    tenant_id: str,
+    store: GatewayStoreBase = Depends(get_gateway_store),
+    health_store: HealthStoreBase = Depends(get_health_store),
+    tenant_store: TenantStoreBase = Depends(get_tenant_store),
+    clock: Clock = Depends(get_clock),
+    settings: Settings = Depends(get_settings),
+    claims: TokenClaims = Depends(authenticated_admin_principal),
+) -> list[GatewayResponse]:
+    await _require_tenant(tenant_store, claims, tenant_id)
+    return await gateways_of(tenant_id, store, health_store, settings, clock.now())
 
 
 @router.post("", response_model=GatewayCreatedResponse)
