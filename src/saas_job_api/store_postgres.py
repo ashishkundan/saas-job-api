@@ -81,6 +81,21 @@ class PostgresJobStore(JobStoreBase):
             for row in rows
         ]
 
+    async def latest_finished_per_target(self, *, tenant_id: str) -> dict[str, JobHistoryEntry]:
+        # One row per target: its newest finished job. Reads the tenant's rows via
+        # ix_jobs_tenant_created; no extra index needed at today's job counts.
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT DISTINCT ON (target_id) * FROM jobs "
+                "WHERE tenant_id = $1 AND target_id IS NOT NULL AND state IN ('COMPLETED', 'FAILED') "
+                "ORDER BY target_id, created_at DESC, job_id DESC",
+                tenant_id,
+            )
+        return {
+            row["target_id"]: history_entry(self._row_to_record(row), requested_at=row["created_at"], finished_at=row["updated_at"])
+            for row in rows
+        }
+
     async def get(self, job_id: str) -> JobRecord | None:
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow("SELECT * FROM jobs WHERE job_id = $1", job_id)

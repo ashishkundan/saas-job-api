@@ -50,13 +50,39 @@ class HealthHour(ScanCounts):
 
 class AttentionItem(BaseModel):
     severity: Literal["critical", "warning"]
-    # gateway, target, stuck-scan or waiting-scan.
+    # gateway, target (last scans failed), overdue (scheduled scan late), stuck-scan or waiting-scan.
     kind: str
     message: str
     tenantId: str
     tenantName: str
     gatewayId: str | None = None
     targetId: str | None = None
+
+
+class TargetStatus(BaseModel):
+    targetId: str
+    name: str
+    tenantId: str
+    tenantName: str
+    scanner: str
+    # failed (last scan failed), overdue (scheduled scan late), never (no scan yet),
+    # manual (no schedule), ok.
+    status: Literal["failed", "overdue", "never", "manual", "ok"]
+    # "Every 6 h", "Mon, Wed at 18:00"; None when not scheduled.
+    schedule: str | None = None
+    lastScanAt: str | None = None
+    lastOutcome: str | None = None
+    lastFailure: str | None = None
+    failedInARow: int = 0
+    nextScanDue: str | None = None
+
+
+class TargetCounts(BaseModel):
+    failed: int = 0
+    overdue: int = 0
+    never: int = 0
+    manual: int = 0
+    ok: int = 0
 
 
 class HealthReportResponse(BaseModel):
@@ -68,6 +94,9 @@ class HealthReportResponse(BaseModel):
     gateways: list[HealthGateway]
     scanners: list[HealthScanner]
     totals: ScanCounts
+    # Every target's status from its newest scan and schedule, whatever the period.
+    targets: list[TargetStatus]
+    targetCounts: TargetCounts
     hours: list[HealthHour]
     attention: list[AttentionItem]
     # True when a customer had more scans in the window than the report reads.

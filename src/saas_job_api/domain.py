@@ -58,6 +58,9 @@ class JobHistoryEntry:
     plugin_error_code: str | None
     # The gateway's step-by-step run log (identifiers only), or None.
     run_steps: list[dict[str, Any]] | None = None
+    # The plugin the job ran (payload pluginRef), e.g. "tls-scanner"; kept so a
+    # scan of a since-deleted target still says what it was.
+    plugin_ref: str | None = None
 
 
 def history_entry(job: JobRecord, *, requested_at: datetime, finished_at: datetime | None) -> JobHistoryEntry:
@@ -80,6 +83,7 @@ def history_entry(job: JobRecord, *, requested_at: datetime, finished_at: dateti
         failure_reason=job.failure_reason,
         plugin_error_code=job.plugin_error_code,
         run_steps=job.run_steps,
+        plugin_ref=payload.get("pluginRef") if isinstance(payload.get("pluginRef"), str) else None,
     )
 
 
