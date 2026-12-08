@@ -112,7 +112,8 @@ def build_health_report(customers: list[CustomerData], now: datetime, *, scope: 
             if e.gateway_id and e.gateway_id != CLOUD_WORKER_ID:
                 per_gateway.setdefault(e.gateway_id, _counts())[outcome] += 1
             if outcome != "running":
-                at = e.finished_at or e.requested_at
+                # A scan that finished a moment after `now` (the database's clock) counts in the last hour.
+                at = min(e.finished_at or e.requested_at, now)
                 i = int((at.replace(minute=0, second=0, microsecond=0) - hour0).total_seconds() // 3600)
                 if 0 <= i < WINDOW_HOURS:
                     hours[i][outcome] += 1

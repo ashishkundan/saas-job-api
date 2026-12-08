@@ -98,8 +98,8 @@ async def test_scans_of_the_last_24_hours_per_scanner_and_hour(app, client, cloc
         gateway_id="gw-1", tenant_id=TEST_TENANT_ID, name="Gateway one", created_at=now,
         created_by="test", token_hash="h1", token_issued_at=now,
     ))
-    # Too old: outside the window.
-    await _completed(app, job("old", now - timedelta(hours=30)), now - timedelta(hours=30))
+    # Only recent scans here: on Postgres the requested and finished times are the database's
+    # own clock. The 24-hour window itself is tested on the report builder below.
     await _completed(app, job("ok-1", now - timedelta(hours=5)), now - timedelta(hours=5))
     await _failed(app, job("bad-1", now - timedelta(hours=3)), now - timedelta(hours=3))
     await _failed(app, job("bad-2", now - timedelta(hours=2)), now - timedelta(hours=2))
@@ -135,13 +135,47 @@ async def test_three_failures_in_a_row_is_critical_and_a_success_clears_it(app, 
     assert not [a for a in (await client.get(URL, headers=platform)).json()["attention"] if a["kind"] == "target"]
 
 
-async def test_stuck_and_waiting_scans_need_attention(app, client, clock) -> None:
+async def test_stuck_scans_need_attention(app, client, clock) -> None:
     platform = await _token(app, client, AdminRole.PLATFORM_ADMIN, None)
     now = clock.now()
     await acknowledged(app, job("stuck", now - timedelta(hours=3)))
-    await app.state.store.seed(job("waiting", now - timedelta(hours=2)))
     kinds = {a["kind"] for a in (await client.get(URL, headers=platform)).json()["attention"]}
-    assert {"stuck-scan", "waiting-scan"} <= kinds
+    assert "stuck-scan" in kinds
+
+
+def _entry(job_id: str, state, requested_at, finished_at=None, gateway_id: str | None = "gw-1"):
+    from saas_job_api.domain import JobHistoryEntry
+
+    return JobHistoryEntry(
+        job_id=job_id, tenant_id=TEST_TENANT_ID, target_id=TEST_TARGET_ID, job_type="scan", state=state,
+        requested_at=requested_at, started_at=None, finished_at=finished_at, schedule_id=None, plugin_version="1.2",
+        delivery_attempts=1, gateway_id=gateway_id, failure_code=None, failure_reason=None, plugin_error_code=None,
+    )
+
+
+async def test_window_and_long_waits_on_the_report_builder(clock) -> None:
+    from saas_job_api.domain import JobState
+    from saas_job_api.health_report import CustomerData, build_health_report
+
+    now = clock.now()
+    target = Target(
+        target_id=TEST_TARGET_ID, tenant_id=TEST_TENANT_ID, name="Web", host="web.example.test", port=443,
+        plugin_ref="tls-scanner", plugin_version=None, created_at=now,
+    )
+    scans = [
+        _entry("old", JobState.COMPLETED, now - timedelta(hours=30), now - timedelta(hours=30)),
+        _entry("ok", JobState.COMPLETED, now - timedelta(hours=5), now - timedelta(hours=5)),
+        # Finished a moment after `now`: still counted, in the last hour.
+        _entry("just-now", JobState.COMPLETED, now - timedelta(minutes=1), now + timedelta(seconds=2)),
+        _entry("waiting", JobState.AVAILABLE, now - timedelta(hours=2), gateway_id=None),
+    ]
+    report = build_health_report(
+        [CustomerData(tenant_id=TEST_TENANT_ID, tenant_name="Test", gateways=[], targets={TEST_TARGET_ID: target}, scans=scans)],
+        now, scope="all",
+    )
+    assert report["totals"] == {"succeeded": 2, "failed": 0, "cancelled": 0, "running": 1}
+    assert sum(h["succeeded"] for h in report["hours"]) == 2 and report["hours"][-1]["succeeded"] == 1
+    assert "waiting-scan" in {a["kind"] for a in report["attention"]}
 
 
 async def test_cloud_website_checks_are_their_own_scanner(app, client, clock) -> None:
