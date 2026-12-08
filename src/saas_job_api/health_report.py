@@ -1,5 +1,7 @@
 """Health report (Reports > Health in the portal): every gateway's health
-and how the scans of a period (the last 1, 7 or 30 days) went, per scanner.
+and how the scans of a period (the last 1, 7 or 30 days) went, per scanner,
+plus each target's status from its newest scan and its schedule (so a target
+scanned weekly is judged by its schedule, not by the period).
 
 Built from what the API already keeps (gateway heartbeats, the jobs table,
 targets): no Azure calls, so it is cheap and always current. A platform
@@ -9,12 +11,13 @@ admin sees every customer; a customer admin sees only their own.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
+from .calendar_schedule import DAYS, is_calendar, next_run_after
 from .domain import JobHistoryEntry, JobState
-from .tenancy import CLOUD_WORKER_ID, SCAN_FROM_CLOUD, Target
+from .tenancy import CLOUD_WORKER_ID, SCAN_FROM_CLOUD, Schedule, Target
 
 # Periods the report covers, in days. Counts are always per hour: the portal
 # groups them into days in the viewer's own time zone.
@@ -28,14 +31,25 @@ STUCK_AFTER = timedelta(hours=1)
 # A target whose newest scans failed this many times in a row is critical.
 FAILED_IN_A_ROW_CRITICAL = 3
 
+# A scheduled target is overdue once its next scan is this late: at least an
+# hour, or a tenth of the gap between its scans when that is longer.
+OVERDUE_GRACE_MIN = timedelta(hours=1)
+OVERDUE_GRACE_SHARE = 0.1
+# Plugins that don't look for certificates (Gateway diagnostics shows them).
+NON_CERTIFICATE_PLUGINS = frozenset({"net-probe"})
+
 CLOUD = "website-cloud"
+DELETED = "deleted"
 SCANNER_LABELS = {
     "tls-scanner": "TLS scanner",
     "linux-collector": "Linux collector",
     "windows-collector": "Windows collector",
     CLOUD: "Website check (cloud)",
+    DELETED: "Deleted targets",
 }
-SCANNER_ORDER = ["tls-scanner", "linux-collector", "windows-collector", CLOUD]
+SCANNER_ORDER = ["tls-scanner", "linux-collector", "windows-collector", CLOUD, DELETED]
+# Target statuses, worst first.
+TARGET_STATUSES = ("failed", "overdue", "never", "manual", "ok")
 UNHEALTHY = {"DEGRADED", "UNREACHABLE", "FAILED", "NEVER_SEEN"}
 RUNNING = {JobState.AVAILABLE, JobState.RESERVED, JobState.ACKNOWLEDGED}
 
@@ -49,12 +63,39 @@ class CustomerData:
     targets: dict[str, Target]
     # Newest first, as JobStoreBase.list_history returns them.
     scans: list[JobHistoryEntry]
+    schedules: list[Schedule] = field(default_factory=list)
+    # Each target's newest finished scan, however old (JobStoreBase.latest_finished_per_target).
+    latest: dict[str, JobHistoryEntry] = field(default_factory=dict)
 
 
-def scanner_of(entry: JobHistoryEntry, target: Target | None) -> str:
+def scanner_of(entry: JobHistoryEntry, target: Target | None) -> str | None:
+    """The scanner a scan counts under, or None for a scan the report leaves out (diagnostics)."""
+    plugin = target.plugin_ref if target is not None else entry.plugin_ref
+    if plugin in NON_CERTIFICATE_PLUGINS:
+        return None
     if entry.gateway_id == CLOUD_WORKER_ID or (target is not None and target.scan_from == SCAN_FROM_CLOUD):
         return CLOUD
-    return target.plugin_ref if target is not None else "other"
+    return target.plugin_ref if target is not None else DELETED
+
+
+def target_scanner(target: Target) -> str:
+    return CLOUD if target.scan_from == SCAN_FROM_CLOUD else target.plugin_ref
+
+
+def schedule_label(s: Schedule) -> str:
+    """ "Every 6 h", "Daily at 02:00", "Mon, Wed at 18:00"."""
+    if is_calendar(s):
+        days = [d for d in DAYS if d in s.days_of_week]
+        when = "Daily" if not days or len(days) == 7 else ", ".join(d.title() for d in days)
+        return f"{when} at {s.time_of_day}"
+    secs = s.interval_seconds
+    if secs % 86_400 == 0:
+        n = secs // 86_400
+        return "Daily" if n == 1 else ("Weekly" if n == 7 else f"Every {n} days")
+    if secs % 3600 == 0:
+        n = secs // 3600
+        return "Hourly" if n == 1 else f"Every {n} h"
+    return f"Every {max(1, secs // 60)} min"
 
 
 def _outcome(state: JobState) -> str:
@@ -95,6 +136,8 @@ def build_health_report(customers: list[CustomerData], now: datetime, *, scope: 
     hours = [{"hour": (hour0 + timedelta(hours=i)).isoformat(), **_counts()} for i in range(window_hours)]
 
     gateways: list[dict[str, Any]] = []
+    target_rows: list[dict[str, Any]] = []
+    target_counts = {k: 0 for k in TARGET_STATUSES}
     scanners: dict[str, dict[str, Any]] = {}
     totals = _counts()
     attention: list[dict[str, Any]] = []
@@ -107,10 +150,12 @@ def build_health_report(customers: list[CustomerData], now: datetime, *, scope: 
         per_gateway: dict[str, dict[str, int]] = {}
 
         for e in recent:
+            key = scanner_of(e, c.targets.get(e.target_id or ""))
+            if key is None:
+                continue
             outcome = _outcome(e.state)
             totals[outcome] += 1
-            key = scanner_of(e, c.targets.get(e.target_id or ""))
-            s = scanners.setdefault(key, {"scanner": key, "label": SCANNER_LABELS.get(key, "Other"), **_counts(), "failures": Counter()})
+            s = scanners.setdefault(key, {"scanner": key, "label": SCANNER_LABELS.get(key, key), **_counts(), "failures": Counter()})
             s[outcome] += 1
             if outcome == "failed":
                 s["failures"][_failure(e)] += 1
@@ -150,26 +195,23 @@ def build_health_report(customers: list[CustomerData], now: datetime, *, scope: 
                 }[g["status"]]
                 attention.append(_item(severity, "gateway", c, f"Gateway {g['name']} {what}", gateway_id=g["gatewayId"]))
 
-        # Targets whose newest finished scans failed, newest first.
-        in_a_row: dict[str, list[JobHistoryEntry]] = {}
-        done: set[str] = set()
-        for e in c.scans:
-            tid = e.target_id or ""
-            if not tid or tid in done or e.state in RUNNING:
-                continue
-            if e.state == JobState.FAILED:
-                in_a_row.setdefault(tid, []).append(e)
-            else:
-                done.add(tid)
-        for tid, fails in in_a_row.items():
-            if fails[0].requested_at < since or tid not in c.targets:
-                continue
-            n = len(fails)
-            attention.append(_item(
-                "critical" if n >= FAILED_IN_A_ROW_CRITICAL else "warning", "target", c,
-                f"{_target_name(c, fails[0])}: last {n} scan{'s' if n > 1 else ''} failed ({_failure(fails[0])})",
-                target_id=tid,
-            ))
+        # Each target's status from its newest finished scan and its schedule.
+        for t in _target_statuses(c, now):
+            target_rows.append(t)
+            target_counts[t["status"]] += 1
+            if t["status"] == "failed":
+                n = t["failedInARow"]
+                when = f", {_ago(now, _parse(t['lastScanAt']))}" if n == 1 else ""
+                attention.append(_item(
+                    "critical" if n >= FAILED_IN_A_ROW_CRITICAL else "warning", "target", c,
+                    f"{t['name']}: " + (f"last {n} scans failed" if n > 1 else "last scan failed") + f" ({t['lastFailure']}{when})",
+                    target_id=t["targetId"],
+                ))
+            elif t["status"] == "overdue":
+                last = f"last scan {_ago(now, _parse(t['lastScanAt']))}" if t["lastScanAt"] else "never scanned"
+                attention.append(_item(
+                    "warning", "overdue", c, f"{t['name']}: {t['schedule'].lower()} scan is overdue ({last})", target_id=t["targetId"],
+                ))
 
     for s in scanners.values():
         s["topFailures"] = [{"code": code, "count": n} for code, n in s.pop("failures").most_common(3)]
@@ -185,6 +227,8 @@ def build_health_report(customers: list[CustomerData], now: datetime, *, scope: 
         "gateways": sorted(gateways, key=lambda g: (not g["isActive"], status_rank.get(g["status"], 9), g["tenantName"].lower(), g["name"].lower())),
         "scanners": sorted(scanners.values(), key=lambda s: order.get(s["scanner"], 99)),
         "totals": totals,
+        "targets": sorted(target_rows, key=lambda t: (TARGET_STATUSES.index(t["status"]), t["tenantName"].lower(), t["name"].lower())),
+        "targetCounts": target_counts,
         "hours": hours,
         "attention": sorted(attention, key=lambda a: (rank[a["severity"]], a["tenantName"].lower(), a["message"])),
         "truncated": truncated,
@@ -206,3 +250,65 @@ def _item(severity: str, kind: str, c: CustomerData, message: str, *, gateway_id
         "gatewayId": gateway_id,
         "targetId": target_id,
     }
+
+
+def _parse(iso: str | None) -> datetime | None:
+    return datetime.fromisoformat(iso) if iso else None
+
+
+def _target_statuses(c: CustomerData, now: datetime) -> list[dict[str, Any]]:
+    # Newest finished scans per target from the loaded scans, for counting failures in a row;
+    # `latest` covers targets whose newest scan is older than what was loaded.
+    finished: dict[str, list[JobHistoryEntry]] = {}
+    for e in c.scans:
+        if e.target_id and e.state in (JobState.COMPLETED, JobState.FAILED):
+            finished.setdefault(e.target_id, []).append(e)
+    rows = []
+    for t in c.targets.values():
+        if t.plugin_ref in NON_CERTIFICATE_PLUGINS:
+            continue
+        mine = finished.get(t.target_id, [])
+        last = mine[0] if mine else c.latest.get(t.target_id)
+        last_at = (last.finished_at or last.requested_at) if last else None
+        schedules = [s for s in c.schedules if s.target_id == t.target_id and s.enabled]
+
+        due: datetime | None = None
+        overdue = False
+        for s in schedules:
+            base = last_at or s.created_at
+            nxt = next_run_after(s, base)
+            grace = max(OVERDUE_GRACE_MIN, (nxt - base) * OVERDUE_GRACE_SHARE)
+            if due is None or nxt < due:
+                due = nxt
+            overdue = overdue or now > nxt + grace
+        failed_in_a_row = 0
+        for e in mine:
+            if e.state != JobState.FAILED:
+                break
+            failed_in_a_row += 1
+        if last is not None and last.state == JobState.FAILED:
+            status = "failed"
+            failed_in_a_row = max(failed_in_a_row, 1)
+        elif overdue:
+            status = "overdue"
+        elif last is None:
+            status = "never"
+        elif not schedules:
+            status = "manual"
+        else:
+            status = "ok"
+        rows.append({
+            "targetId": t.target_id,
+            "name": t.name,
+            "tenantId": c.tenant_id,
+            "tenantName": c.tenant_name,
+            "scanner": target_scanner(t),
+            "status": status,
+            "schedule": schedule_label(min(schedules, key=lambda s: s.interval_seconds)) if schedules else None,
+            "lastScanAt": last_at.isoformat() if last_at else None,
+            "lastOutcome": _outcome(last.state) if last else None,
+            "lastFailure": _failure(last) if last is not None and last.state == JobState.FAILED else None,
+            "failedInARow": failed_in_a_row,
+            "nextScanDue": due.isoformat() if due else None,
+        })
+    return rows

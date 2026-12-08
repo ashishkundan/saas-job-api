@@ -212,7 +212,7 @@ async def test_period_of_7_or_30_days(app, client) -> None:
     assert (await client.get(URL, params={"days": 3}, headers=platform)).status_code == 400
 
 
-async def test_a_weekly_scan_counts_in_the_7_day_period_only(clock) -> None:
+async def test_a_weekly_scan_counts_in_the_7_day_period_but_its_target_always_shows(clock) -> None:
     from saas_job_api.domain import JobState
     from saas_job_api.health_report import CustomerData, build_health_report
 
@@ -224,9 +224,111 @@ async def test_a_weekly_scan_counts_in_the_7_day_period_only(clock) -> None:
     scans = [_entry("weekly", JobState.FAILED, now - timedelta(days=3), now - timedelta(days=3))]
     data = [CustomerData(tenant_id=TEST_TENANT_ID, tenant_name="Test", gateways=[], targets={TEST_TARGET_ID: target}, scans=scans)]
 
+    # Not in the 24-hour counts, but the target's last scan failed: it needs attention in any period.
     day = build_health_report(data, now, scope="all", days=1)
-    assert day["totals"]["failed"] == 0 and not [a for a in day["attention"] if a["kind"] == "target"]
+    assert day["totals"]["failed"] == 0 and [a["kind"] for a in day["attention"]] == ["target"]
+    assert day["targets"][0]["status"] == "failed" and day["targetCounts"]["failed"] == 1
 
     week = build_health_report(data, now, scope="all", days=7)
     assert week["totals"]["failed"] == 1 and sum(h["failed"] for h in week["hours"]) == 1
     assert [a["kind"] for a in week["attention"]] == ["target"]
+
+
+def _target(target_id: str, now, plugin: str = "tls-scanner", scan_from: str = "gateway") -> Target:
+    return Target(
+        target_id=target_id, tenant_id=TEST_TENANT_ID, name=f"{target_id}.example.test", host=f"{target_id}.example.test",
+        port=443, plugin_ref=plugin, plugin_version=None, created_at=now - timedelta(days=60), scan_from=scan_from,
+    )
+
+
+def _schedule(target_id: str, now, *, interval_hours: int = 24, time_of_day: str | None = None, days: tuple[str, ...] = (), created_days_ago: int = 60):
+    from saas_job_api.tenancy import Schedule
+
+    return Schedule(
+        schedule_id=f"s-{target_id}", tenant_id=TEST_TENANT_ID, target_id=target_id, job_type="certificate-discovery",
+        manifest_version="1", interval_seconds=interval_hours * 3600, next_run_at=now, created_at=now - timedelta(days=created_days_ago),
+        time_of_day=time_of_day, days_of_week=days, time_zone="UTC" if time_of_day else None,
+    )
+
+
+def _with_target(entry, target_id: str):
+    from dataclasses import replace
+
+    return replace(entry, target_id=target_id)
+
+
+async def test_each_target_is_judged_by_its_newest_scan_and_schedule(clock) -> None:
+    from dataclasses import replace
+
+    from saas_job_api.domain import JobState
+    from saas_job_api.health_report import CustomerData, build_health_report
+
+    now = clock.now()
+    ids = ["ok", "late", "new", "manual", "broken", "weekly"]
+    targets = {i: _target(i, now) for i in ids}
+    schedules = [
+        _schedule("ok", now),
+        _schedule("late", now),
+        _schedule("new", now, created_days_ago=0),
+        _schedule("broken", now),
+        # Mondays only: six days without a scan is on time.
+        _schedule("weekly", now, time_of_day="02:00", days=("mon",)),
+    ]
+    monday = (now - timedelta(days=now.weekday())).replace(hour=2, minute=5, second=0, microsecond=0)
+    if monday > now:
+        monday -= timedelta(days=7)
+    latest = {
+        "ok": _with_target(_entry("a", JobState.COMPLETED, now - timedelta(hours=2), now - timedelta(hours=2)), "ok"),
+        "late": _with_target(_entry("b", JobState.COMPLETED, now - timedelta(days=3), now - timedelta(days=3)), "late"),
+        "manual": _with_target(_entry("c", JobState.COMPLETED, now - timedelta(days=20), now - timedelta(days=20)), "manual"),
+        "broken": replace(_entry("d", JobState.FAILED, now - timedelta(days=2), now - timedelta(days=2)), target_id="broken", plugin_error_code="TARGET_UNREACHABLE"),
+        "weekly": _with_target(_entry("e", JobState.COMPLETED, monday, monday), "weekly"),
+    }
+    report = build_health_report(
+        [CustomerData(tenant_id=TEST_TENANT_ID, tenant_name="Test", gateways=[], targets=targets, scans=[], schedules=schedules, latest=latest)],
+        now, scope="all",
+    )
+    status = {t["targetId"]: t["status"] for t in report["targets"]}
+    assert status == {"ok": "ok", "late": "overdue", "new": "never", "manual": "manual", "broken": "failed", "weekly": "ok"}
+    assert report["targetCounts"] == {"failed": 1, "overdue": 1, "never": 1, "manual": 1, "ok": 2}
+    # Worst first.
+    assert [t["targetId"] for t in report["targets"]][:2] == ["broken", "late"]
+    by_id = {t["targetId"]: t for t in report["targets"]}
+    assert by_id["weekly"]["schedule"] == "Mon at 02:00" and by_id["ok"]["schedule"] == "Daily"
+    assert by_id["manual"]["schedule"] is None
+    messages = {a["targetId"]: a["message"] for a in report["attention"]}
+    assert "daily scan is overdue (last scan 3 days ago)" in messages["late"]
+    assert messages["broken"] == "broken.example.test: last scan failed (TARGET_UNREACHABLE, 2 days ago)"
+    assert set(messages) == {"late", "broken"}
+
+
+async def test_deleted_targets_have_their_own_row_and_diagnostics_are_left_out(clock) -> None:
+    from dataclasses import replace
+
+    from saas_job_api.domain import JobState
+    from saas_job_api.health_report import CustomerData, build_health_report
+
+    now = clock.now()
+    targets = {"probe": _target("probe", now, plugin="net-probe")}
+    scans = [
+        replace(_entry("gone", JobState.COMPLETED, now - timedelta(hours=2), now - timedelta(hours=2)), target_id="gone", plugin_ref="tls-scanner"),
+        replace(_entry("p1", JobState.FAILED, now - timedelta(hours=3), now - timedelta(hours=3)), target_id="probe", plugin_ref="net-probe"),
+        # A probe whose target was deleted: still left out.
+        replace(_entry("p2", JobState.COMPLETED, now - timedelta(hours=4), now - timedelta(hours=4)), target_id="old-probe", plugin_ref="net-probe"),
+    ]
+    report = build_health_report(
+        [CustomerData(tenant_id=TEST_TENANT_ID, tenant_name="Test", gateways=[], targets=targets, scans=scans)], now, scope="all",
+    )
+    assert [(s["scanner"], s["label"], s["succeeded"]) for s in report["scanners"]] == [("deleted", "Deleted targets", 1)]
+    assert report["totals"] == {"succeeded": 1, "failed": 0, "cancelled": 0, "running": 0}
+    assert report["targets"] == [] and report["attention"] == []
+
+
+async def test_newest_finished_scan_per_target_from_the_store(app, clock) -> None:
+    now = clock.now()
+    await _completed(app, job("one", now - timedelta(minutes=30)), now - timedelta(minutes=30))
+    await _failed(app, job("two", now - timedelta(minutes=20)), now - timedelta(minutes=20))
+    await app.state.store.seed(job("waiting", now - timedelta(minutes=10)))
+    latest = await app.state.store.latest_finished_per_target(tenant_id=TEST_TENANT_ID)
+    assert list(latest) == [TEST_TARGET_ID] and latest[TEST_TARGET_ID].job_id == "two"
+    assert latest[TEST_TARGET_ID].plugin_ref == "tls-scanner"

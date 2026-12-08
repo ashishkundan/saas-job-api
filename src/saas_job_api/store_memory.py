@@ -69,6 +69,24 @@ class MemoryJobStore(JobStoreBase):
                 for j in jobs[:limit]
             ]
 
+    async def latest_finished_per_target(self, *, tenant_id: str) -> dict[str, JobHistoryEntry]:
+        async with self._lock:
+            latest: dict[str, JobRecord] = {}
+            for j in self._jobs.values():
+                if j.tenant_id != tenant_id or not j.target_id or j.state not in (JobState.COMPLETED, JobState.FAILED):
+                    continue
+                best = latest.get(j.target_id)
+                if best is None or (j.scheduled_at, j.job_id) > (best.scheduled_at, best.job_id):
+                    latest[j.target_id] = j
+            return {
+                tid: history_entry(
+                    j,
+                    requested_at=j.scheduled_at,
+                    finished_at=self._completed_at.get(j.job_id) if j.state == JobState.COMPLETED else j.failed_at,
+                )
+                for tid, j in latest.items()
+            }
+
     async def get(self, job_id: str) -> JobRecord | None:
         async with self._lock:
             return self._jobs.get(job_id)

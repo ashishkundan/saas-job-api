@@ -36,6 +36,11 @@ class JobStoreBase(ABC):
         `limit` of them."""
 
     @abstractmethod
+    async def latest_finished_per_target(self, *, tenant_id: str) -> dict[str, JobHistoryEntry]:
+        """Each target's newest COMPLETED or FAILED job, however old, by target id
+        (the Health report's per-target status)."""
+
+    @abstractmethod
     async def get(self, job_id: str) -> JobRecord | None:
         """Look up one job by id, or None if it doesn't exist (Phase 2.6 -
         the results/interrupted routers need a job's payload, for its
