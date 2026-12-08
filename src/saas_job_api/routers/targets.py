@@ -40,7 +40,7 @@ from ..plugin_store_base import PluginStoreBase
 from ..schedule_store_base import ScheduleStoreBase
 from ..store_base import JobStoreBase
 from ..target_store_base import TargetStoreBase
-from ..tenancy import SCAN_FROM_CLOUD, Target, new_target_id, resolve_plugin_version
+from ..tenancy import SCAN_FROM_CLOUD, Target, is_connector_target, new_target_id, resolve_plugin_version
 from ..url_check import UrlError, check_url, parse_url
 from .url_check import batch_limiter, check_many, cloud_limiter, cloud_network
 from ..time_provider import Clock
@@ -473,6 +473,10 @@ async def delete_target(
     gateway that comes back later never scans it. Jobs a gateway already
     holds finish as before; their results no longer count."""
     require_tenant_access(claims, tenant_id)
+    existing = await store.get(tenant_id, target_id)
+    if existing is not None and is_connector_target(existing):
+        # Its connector holds a secret in Key Vault: delete the connector, which removes both.
+        raise ConflictError("This target belongs to a cloud connector. Delete the cloud connector instead.")
     await store.delete(tenant_id, target_id)
     removed = await schedule_store.delete_for_target(tenant_id, target_id)
     now = clock.now()

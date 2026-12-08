@@ -75,6 +75,16 @@ SCAN_FROM_CLOUD = "cloud"
 # can never pick up a cloud job.
 CLOUD_WORKER_ID = "cv360-cloud"
 
+# Cloud connectors: one target per connected cloud account, scanned by the
+# cloud worker's built-in collector for the provider - not a gateway plugin,
+# so no entitlement or pinned version is needed; jobs run this version.
+CLOUD_CONNECTOR_PLUGINS = frozenset({"cloud-azure", "cloud-aws", "cloud-gcp"})
+CLOUD_CONNECTOR_VERSION = "cloud-1"
+
+
+def is_connector_target(target: "Target") -> bool:
+    return target.plugin_ref in CLOUD_CONNECTOR_PLUGINS
+
 
 def job_assignee(target: Target) -> str | None:
     """Who may run this target's jobs: the cloud worker, its one gateway, or any of the customer's gateways (None)."""

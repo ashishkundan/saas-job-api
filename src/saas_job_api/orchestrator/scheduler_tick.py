@@ -23,7 +23,7 @@ from ..schedule_store_base import ScheduleStoreBase
 from ..store import new_correlation_id, new_job_id
 from ..store_base import JobStoreBase
 from ..target_store_base import TargetStoreBase
-from ..tenancy import build_target_job_payload, job_assignee, resolve_plugin_version
+from ..tenancy import CLOUD_CONNECTOR_VERSION, build_target_job_payload, is_connector_target, job_assignee, resolve_plugin_version
 from ..time_provider import Clock
 
 logger = logging.getLogger(__name__)
@@ -90,7 +90,10 @@ async def run_scheduler_tick(
             )
             continue
         tenant_pin = None
-        if plugin_store is not None:
+        if is_connector_target(target):
+            # A cloud connector: the cloud worker's own collector, no plugin entitlement.
+            tenant_pin = CLOUD_CONNECTOR_VERSION
+        elif plugin_store is not None:
             pins = await plugin_store.pinned_versions(target.tenant_id)
             if target.plugin_ref not in pins:
                 # The tenant's entitlement was revoked after the target was

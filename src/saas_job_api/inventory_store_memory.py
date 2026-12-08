@@ -55,6 +55,8 @@ class MemoryInventoryStore(InventoryStoreBase):
                     valid_to=raw["validTo"],
                     fingerprint=raw["fingerprint"],
                     received_at=received_at,
+                    source=raw.get("source") or "gateway",
+                    location=raw.get("location"),
                 )
                 self._records[record.record_id] = record
                 records.append(record)

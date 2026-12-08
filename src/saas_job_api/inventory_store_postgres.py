@@ -9,6 +9,7 @@ thing that makes concurrent duplicate submissions safe. The constraint is.
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime
 from typing import Any
@@ -18,6 +19,12 @@ from asyncpg import Pool
 
 from .inventory import CertificateRecord, SubmitResultOutcome
 from .inventory_store_base import InventoryStoreBase
+
+
+def _load(value):
+    if value is None or isinstance(value, dict):
+        return value
+    return json.loads(value)
 
 
 class PostgresInventoryStore(InventoryStoreBase):
@@ -85,12 +92,14 @@ class PostgresInventoryStore(InventoryStoreBase):
                         valid_to=raw["validTo"],
                         fingerprint=raw["fingerprint"],
                         received_at=received_at,
+                        source=raw.get("source") or "gateway",
+                        location=raw.get("location"),
                     )
                     await conn.execute(
                         "INSERT INTO certificate_records "
                         "(record_id, job_id, attempt_token, tenant_id, target_id, plugin_id, plugin_version, "
-                        "subject, issuer, serial_number, valid_from, valid_to, fingerprint, received_at) "
-                        "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+                        "subject, issuer, serial_number, valid_from, valid_to, fingerprint, received_at, source, location) "
+                        "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb)",
                         record.record_id,
                         record.job_id,
                         record.attempt_token,
@@ -105,6 +114,8 @@ class PostgresInventoryStore(InventoryStoreBase):
                         record.valid_to,
                         record.fingerprint,
                         record.received_at,
+                        record.source,
+                        json.dumps(record.location) if record.location is not None else None,
                     )
                     records.append(record)
 
@@ -176,4 +187,6 @@ class PostgresInventoryStore(InventoryStoreBase):
             valid_to=row["valid_to"],
             fingerprint=row["fingerprint"],
             received_at=row["received_at"],
+            source=row.get("source") or "gateway",
+            location=_load(row.get("location")),
         )

@@ -20,21 +20,25 @@ Safeguards:
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
 from cryptography import x509
 
 from .audit import record_audit_event
+from .cloud_connector_store import CloudConnectorStoreBase
+from .cloud_connectors import CloudCollector, CloudConnector, CollectorAuthError, account_label, status_from
+from .secret_store import SecretStoreBase, SecretStoreError
 from .audit_store_base import AuditLogStoreBase
 from .domain import JobRecord
 from .inventory_store_base import InventoryStoreBase
 from .store_base import JobStoreBase
 from .target_store_base import TargetStoreBase
-from .tenancy import CLOUD_WORKER_ID, SCAN_FROM_CLOUD
+from .tenancy import CLOUD_CONNECTOR_VERSION, CLOUD_WORKER_ID, SCAN_FROM_CLOUD, Target, is_connector_target
 from .time_provider import Clock
 from .url_check import (
     CloudCheckRefused,
@@ -129,6 +133,12 @@ class CloudScanner:
     batch_size: int = 5
     interval_seconds: float = 15.0
     orphaned_job_sla_seconds: float = 600.0
+    # Cloud connectors (phase 2+): their store, where their secrets are, and
+    # one collector per provider. Without a collector a connector job fails
+    # with COLLECTOR_UNAVAILABLE instead of being run.
+    connector_store: CloudConnectorStoreBase | None = None
+    secret_store: SecretStoreBase | None = None
+    collectors: dict[str, CloudCollector] = field(default_factory=dict)
 
     async def run_once(self) -> int:
         """Put back cloud jobs left half-done (e.g. the API restarted mid-scan),
@@ -173,8 +183,12 @@ class CloudScanner:
         )
         steps: list[dict[str, Any]] = [{"at": _iso(received_at), "step": "received", "attempt": job.delivery_attempts}]
         started = time.monotonic()
+        target = await self._target(job)
+        if target is not None and is_connector_target(target):
+            await self._scan_connector(job, target, steps, started)
+            return
         try:
-            certificate = await self._fetch(job)
+            certificate = await self._fetch(job, target)
         except _Failure as failure:
             await self._fail(job, failure, steps, started)
             return
@@ -203,9 +217,13 @@ class CloudScanner:
             )
         logger.info("cloud scan completed", extra={"job_id": job.job_id, "tenant_id": job.tenant_id})
 
-    async def _fetch(self, job: JobRecord):
+    async def _target(self, job: JobRecord) -> Target | None:
         tenant_id, target_id = job.payload.get("tenantId"), job.payload.get("targetId")
         target = await self.target_store.get(tenant_id, target_id) if tenant_id and target_id else None
+        # Read again at scan time and tied to the job's own tenant: never another customer's target.
+        return target if target is not None and target.tenant_id == job.tenant_id else None
+
+    async def _fetch(self, job: JobRecord, target: Target | None):
         if target is None or target.scan_from != SCAN_FROM_CLOUD or not target.url or target.tenant_id != job.tenant_id:
             # Deleted meanwhile, or not a cloud website: never connect anywhere.
             raise _Failure("INVALID_JOB_INPUT", "NotACloudWebsite")
@@ -217,10 +235,107 @@ class CloudScanner:
             url, resolve=self.resolve, connect=self.connect, allowed_ports=self.allowed_ports, timeout=self.timeout,
         )
 
-    async def _fail(self, job: JobRecord, failure: _Failure, steps: list[dict[str, Any]], started: float) -> None:
+    # ── Cloud connectors ──
+
+    async def _scan_connector(self, job: JobRecord, target: Target, steps: list[dict[str, Any]], started: float) -> None:
+        plugin = target.plugin_ref
+        connector = (
+            await self.connector_store.get_by_target(job.tenant_id, target.target_id)
+            if self.connector_store is not None and job.tenant_id else None
+        )
+        if connector is None or connector.tenant_id != job.tenant_id:
+            await self._fail(job, _Failure("INVALID_JOB_INPUT", "NoCloudConnector"), steps, started, plugin=plugin)
+            return
+        collector = self.collectors.get(connector.provider)
+        if collector is None:
+            await self._fail(job, _Failure("COLLECTOR_UNAVAILABLE", "CollectorUnavailable"), steps, started, plugin=plugin)
+            return
+        secret = None
+        if connector.secret_ref is not None:
+            try:
+                secret = await self.secret_store.get_secret(connector.secret_ref) if self.secret_store is not None else None
+            except SecretStoreError:
+                secret = None
+            if secret is None:
+                await self._fail(job, _Failure("SECRET_UNAVAILABLE", "SecretUnavailable"), steps, started, plugin=plugin)
+                return
+        try:
+            result = await collector.collect(connector.config, secret)
+        except CollectorAuthError:
+            await self._set_status(connector, "failing")
+            await self._fail(job, _Failure("CLOUD_AUTH_FAILED", "CollectorAuthError"), steps, started, plugin=plugin)
+            return
+        except Exception as exc:  # a collector bug must not take the worker down
+            logger.exception("cloud_scanner: collector failed", extra={"job_id": job.job_id})
+            await self._fail(job, _Failure("INTERNAL_ERROR", type(exc).__name__[:100]), steps, started, plugin=plugin)
+            return
+
         now = self.clock.now()
+        for service in result.services:
+            steps.append({
+                "at": _iso(now), "step": "service", "service": service.service, "status": service.status,
+                "certificates": service.count, **({"message": service.message[:300]} if service.message else {}),
+            })
+        if not any(s.status == "ok" for s in result.services):
+            # Nothing could be read at all: the credentials or permissions are wrong.
+            await self._set_status(connector, "failing")
+            await self._fail(job, _Failure("CLOUD_AUTH_FAILED", "NoServiceReadable"), steps, started, plugin=plugin)
+            return
+
+        records: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        skipped = 0
+        for found in result.certificates:
+            fingerprint = hashlib.sha256(found.der).hexdigest()
+            if (fingerprint, found.resource_id) in seen:
+                continue
+            seen.add((fingerprint, found.resource_id))
+            try:
+                record = certificate_record(found.der, fingerprint)
+            except ValueError:
+                skipped += 1
+                continue
+            record["source"] = "cloud_connector"
+            record["location"] = {
+                "provider": connector.provider, "account": found.account or account_label(connector), "region": found.region,
+                "service": found.service, "resourceId": found.resource_id, "name": found.name,
+            }
+            records.append(record)
         steps.append({
-            "at": _iso(now), "step": "plugin_failed", "plugin": PLUGIN_ID, "version": CLOUD_SCANNER_VERSION,
+            "at": _iso(now), "step": "plugin_finished", "plugin": plugin, "version": CLOUD_CONNECTOR_VERSION,
+            "durationMs": _elapsed_ms(started), "records": len(records), **({"unreadable": skipped} if skipped else {}),
+        })
+        await self.job_store.mark_completed(job_id=job.job_id, gateway_id=CLOUD_WORKER_ID, now=now, run_steps=steps)
+        outcome = await self.inventory_store.submit_result(
+            job_id=job.job_id, attempt_token=job.receipt_token or job.job_id, tenant_id=job.tenant_id, target_id=target.target_id,
+            plugin_id=plugin, plugin_version=CLOUD_CONNECTOR_VERSION, certificates=records, received_at=now,
+        )
+        await self._set_status(connector, status_from(result.services))
+        if not outcome.dedupe:
+            await record_audit_event(
+                self.audit_store, event_type="RESULT_SUBMITTED", actor=CLOUD_WORKER_ID, tenant_id=job.tenant_id,
+                resource_type="job", resource_id=job.job_id,
+                detail={"recordCount": outcome.record_count, "pluginId": plugin, "pluginVersion": CLOUD_CONNECTOR_VERSION,
+                        "connectorId": connector.connector_id},
+                now=now,
+            )
+        logger.info("cloud connector scan completed", extra={"job_id": job.job_id, "tenant_id": job.tenant_id})
+
+    async def _set_status(self, connector: CloudConnector, status: str) -> None:
+        if self.connector_store is None or connector.status == status:
+            return
+        try:
+            await self.connector_store.update(replace(connector, status=status, updated_at=self.clock.now()))
+        except Exception:
+            logger.exception("cloud_scanner: connector status not saved", extra={"connector_id": connector.connector_id})
+
+    async def _fail(
+        self, job: JobRecord, failure: _Failure, steps: list[dict[str, Any]], started: float, *, plugin: str = PLUGIN_ID,
+    ) -> None:
+        now = self.clock.now()
+        version = CLOUD_CONNECTOR_VERSION if plugin != PLUGIN_ID else CLOUD_SCANNER_VERSION
+        steps.append({
+            "at": _iso(now), "step": "plugin_failed", "plugin": plugin, "version": version,
             "durationMs": _elapsed_ms(started), "errorCode": ERROR_CODE, "pluginErrorCode": failure.plugin_error_code,
         })
         steps.append({"at": _iso(now), "step": "gave_up"})
