@@ -1,5 +1,5 @@
 """Health report (Reports > Health in the portal): every gateway's health
-and how the scans of the last 24 hours went, per scanner.
+and how the scans of a period (the last 1, 7 or 30 days) went, per scanner.
 
 Built from what the API already keeps (gateway heartbeats, the jobs table,
 targets): no Azure calls, so it is cheap and always current. A platform
@@ -16,10 +16,12 @@ from typing import Any
 from .domain import JobHistoryEntry, JobState
 from .tenancy import CLOUD_WORKER_ID, SCAN_FROM_CLOUD, Target
 
-WINDOW_HOURS = 24
-# Newest scans read per customer; a customer with more scans than this in
-# the window is reported as cut short ("truncated").
-SCANS_PER_CUSTOMER = 2000
+# Periods the report covers, in days. Counts are always per hour: the portal
+# groups them into days in the viewer's own time zone.
+PERIOD_DAYS = (1, 7, 30)
+# Newest scans read per customer for a period; a customer with more scans than
+# this in the period is reported as cut short ("truncated").
+SCANS_PER_CUSTOMER = {1: 2000, 7: 5000, 30: 10000}
 # A scan a gateway picked up but hasn't finished after this long is stuck; a
 # scan no gateway has picked up after this long is waiting too long.
 STUCK_AFTER = timedelta(hours=1)
@@ -84,10 +86,13 @@ def _ago(now: datetime, then: datetime | None) -> str:
     return f"{minutes // (24 * 60)} days ago"
 
 
-def build_health_report(customers: list[CustomerData], now: datetime, *, scope: str) -> dict[str, Any]:
-    since = now - timedelta(hours=WINDOW_HOURS)
-    hour0 = (now - timedelta(hours=WINDOW_HOURS - 1)).replace(minute=0, second=0, microsecond=0)
-    hours = [{"hour": (hour0 + timedelta(hours=i)).isoformat(), **_counts()} for i in range(WINDOW_HOURS)]
+def build_health_report(customers: list[CustomerData], now: datetime, *, scope: str, days: int = 1) -> dict[str, Any]:
+    if days not in PERIOD_DAYS:
+        raise ValueError(f"days must be one of {PERIOD_DAYS}")
+    window_hours = 24 * days
+    since = now - timedelta(hours=window_hours)
+    hour0 = (now - timedelta(hours=window_hours - 1)).replace(minute=0, second=0, microsecond=0)
+    hours = [{"hour": (hour0 + timedelta(hours=i)).isoformat(), **_counts()} for i in range(window_hours)]
 
     gateways: list[dict[str, Any]] = []
     scanners: dict[str, dict[str, Any]] = {}
@@ -97,7 +102,7 @@ def build_health_report(customers: list[CustomerData], now: datetime, *, scope: 
 
     for c in customers:
         recent = [e for e in c.scans if e.requested_at >= since]
-        if len(c.scans) >= SCANS_PER_CUSTOMER and len(recent) == len(c.scans):
+        if len(c.scans) >= SCANS_PER_CUSTOMER[days] and len(recent) == len(c.scans):
             truncated = True
         per_gateway: dict[str, dict[str, int]] = {}
 
@@ -115,7 +120,7 @@ def build_health_report(customers: list[CustomerData], now: datetime, *, scope: 
                 # A scan that finished a moment after `now` (the database's clock) counts in the last hour.
                 at = min(e.finished_at or e.requested_at, now)
                 i = int((at.replace(minute=0, second=0, microsecond=0) - hour0).total_seconds() // 3600)
-                if 0 <= i < WINDOW_HOURS:
+                if 0 <= i < window_hours:
                     hours[i][outcome] += 1
             # Stuck or waiting too long.
             if e.state == JobState.ACKNOWLEDGED and e.started_at and now - e.started_at > STUCK_AFTER:
@@ -174,7 +179,8 @@ def build_health_report(customers: list[CustomerData], now: datetime, *, scope: 
 
     return {
         "scope": scope,
-        "windowHours": WINDOW_HOURS,
+        "days": days,
+        "windowHours": window_hours,
         "since": since.isoformat(),
         "gateways": sorted(gateways, key=lambda g: (not g["isActive"], status_rank.get(g["status"], 9), g["tenantName"].lower(), g["name"].lower())),
         "scanners": sorted(scanners.values(), key=lambda s: order.get(s["scanner"], 99)),

@@ -1,5 +1,5 @@
 """Health report (Reports > Health in the portal): every gateway's health
-and the last 24 hours of scans per scanner.
+and the scans of the last 1, 7 or 30 days (?days=, default 1) per scanner.
 
 A platform admin sees every customer (or one, with ?tenantId=); a customer
 admin always gets their own customer only, whatever they ask for.
@@ -11,9 +11,9 @@ from fastapi import APIRouter, Depends, Query, Request
 
 from ..auth import get_settings, require_any_role
 from ..config import Settings
-from ..errors import NotFoundError
+from ..errors import BadRequestError, NotFoundError
 from ..gateway_store_base import GatewayStoreBase
-from ..health_report import SCANS_PER_CUSTOMER, CustomerData, build_health_report
+from ..health_report import PERIOD_DAYS, SCANS_PER_CUSTOMER, CustomerData, build_health_report
 from ..health_store_base import HealthStoreBase
 from ..identity import AdminRole
 from ..jwt_tokens import TokenClaims
@@ -37,9 +37,12 @@ def _state(request: Request, name: str):
 async def health_report(
     request: Request,
     tenant_id: str | None = Query(default=None, alias="tenantId", max_length=100),
+    days: int = Query(default=1),
     settings: Settings = Depends(get_settings),
     claims: TokenClaims = Depends(_ADMINS),
 ) -> HealthReportResponse:
+    if days not in PERIOD_DAYS:
+        raise BadRequestError(f"days must be one of {', '.join(map(str, PERIOD_DAYS))}")
     tenant_store: TenantStoreBase = _state(request, "tenant_store")
     gateway_store: GatewayStoreBase = _state(request, "gateway_store")
     health_store: HealthStoreBase = _state(request, "health_store")
@@ -68,7 +71,7 @@ async def health_report(
             tenant_name=t.name,
             gateways=[g.model_dump(by_alias=True) for g in gateways],
             targets={x.target_id: x for x in await target_store.list_by_tenant(t.tenant_id)},
-            scans=await job_store.list_history(tenant_id=t.tenant_id, limit=SCANS_PER_CUSTOMER),
+            scans=await job_store.list_history(tenant_id=t.tenant_id, limit=SCANS_PER_CUSTOMER[days]),
         ))
-    report = build_health_report(customers, now, scope=scope)
+    report = build_health_report(customers, now, scope=scope, days=days)
     return HealthReportResponse(**report, generatedAt=now.isoformat())
