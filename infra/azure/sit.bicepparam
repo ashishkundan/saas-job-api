@@ -23,6 +23,9 @@ param appKeyVaultName = 'kv-cv360-sit'
 // Customer portal swa-cv360-sit (no pull-request previews in SIT).
 param corsAllowOrigins = 'https://lively-coast-003bf3c00.4.azurestaticapps.net'
 
+// Running cost page for platform admins (read-only cost access for the API).
+param costReport = true
+
 // Burstable Flexible Server capacity is unavailable in australiaeast (see
 // dev.bicepparam): PostgreSQL on a VM, nightly backups to its storage account.
 param postgresHosting = 'vm'
