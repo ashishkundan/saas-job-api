@@ -62,6 +62,7 @@ class AttentionItem(BaseModel):
 class HealthReportResponse(BaseModel):
     # "all" for a platform admin; the customer's id for a customer admin.
     scope: str
+    days: int
     windowHours: int
     since: str
     gateways: list[HealthGateway]

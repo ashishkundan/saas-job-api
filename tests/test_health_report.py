@@ -199,3 +199,34 @@ async def test_cloud_website_checks_are_their_own_scanner(app, client, clock) ->
     )
     [scanner] = report["scanners"]
     assert scanner["scanner"] == CLOUD and scanner["label"] == "Website check (cloud)" and scanner["succeeded"] == 1
+
+
+async def test_period_of_7_or_30_days(app, client) -> None:
+    platform = await _token(app, client, AdminRole.PLATFORM_ADMIN, None)
+    week = (await client.get(URL, params={"days": 7}, headers=platform)).json()
+    assert week["days"] == 7 and week["windowHours"] == 168 and len(week["hours"]) == 168
+    month = (await client.get(URL, params={"days": 30}, headers=platform)).json()
+    assert month["days"] == 30 and len(month["hours"]) == 720
+    assert (await client.get(URL, headers=platform)).json()["days"] == 1
+    # Only the offered periods.
+    assert (await client.get(URL, params={"days": 3}, headers=platform)).status_code == 400
+
+
+async def test_a_weekly_scan_counts_in_the_7_day_period_only(clock) -> None:
+    from saas_job_api.domain import JobState
+    from saas_job_api.health_report import CustomerData, build_health_report
+
+    now = clock.now()
+    target = Target(
+        target_id=TEST_TARGET_ID, tenant_id=TEST_TENANT_ID, name="Web", host="web.example.test", port=443,
+        plugin_ref="tls-scanner", plugin_version=None, created_at=now,
+    )
+    scans = [_entry("weekly", JobState.FAILED, now - timedelta(days=3), now - timedelta(days=3))]
+    data = [CustomerData(tenant_id=TEST_TENANT_ID, tenant_name="Test", gateways=[], targets={TEST_TARGET_ID: target}, scans=scans)]
+
+    day = build_health_report(data, now, scope="all", days=1)
+    assert day["totals"]["failed"] == 0 and not [a for a in day["attention"] if a["kind"] == "target"]
+
+    week = build_health_report(data, now, scope="all", days=7)
+    assert week["totals"]["failed"] == 1 and sum(h["failed"] for h in week["hours"]) == 1
+    assert [a["kind"] for a in week["attention"]] == ["target"]
