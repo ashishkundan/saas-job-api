@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from ..alert_handling_store import AlertHandling, AlertHandlingStoreBase
 from ..audit import record_audit_event
 from ..audit_store_base import AuditLogStoreBase
+from ..manual_cert_store import ManualCertificateStoreBase
 from ..auth import authenticated_admin_principal, require_any_role
 from ..errors import BadRequestError, NotFoundError
 from ..rbac_store_base import RbacStoreBase
@@ -43,7 +44,7 @@ from ..store_base import JobStoreBase
 from ..target_store_base import TargetStoreBase
 from ..tenant_store_base import TenantStoreBase
 from ..time_provider import Clock
-from .certificates import SOON_DAYS, _inventory, _require_tenant
+from .certificates import SOON_DAYS, _inventory, _require_tenant, get_manual_store
 
 router = APIRouter(prefix="/admin/v1/tenants/{tenant_id}/alerts", tags=["alerts"])
 summary_router = APIRouter(prefix="/admin/v1/alerts", tags=["alerts"])
@@ -144,10 +145,11 @@ async def tenant_alerts(
     inventory: InventoryStoreBase,
     target_store: TargetStoreBase,
     now: datetime,
+    manual_store: ManualCertificateStoreBase | None = None,
 ) -> list[Alert]:
     alerts: list[Alert] = []
 
-    _, _, items = await _inventory(tenant_id, inventory, target_store, now)
+    _, _, items = await _inventory(tenant_id, inventory, target_store, now, manual_store)
     for item in items:
         if item.status == "valid":
             continue
@@ -208,12 +210,13 @@ async def list_alerts(
     target_store: TargetStoreBase = Depends(get_target_store),
     tenant_store: TenantStoreBase = Depends(get_tenant_store),
     handling_store: AlertHandlingStoreBase = Depends(get_handling_store),
+    manual_store: ManualCertificateStoreBase = Depends(get_manual_store),
     clock: Clock = Depends(get_clock),
     claims: TokenClaims = Depends(authenticated_admin_principal),
 ) -> TenantAlerts:
     await _require_tenant(tenant_store, claims, tenant_id)
     now = clock.now()
-    alerts = await tenant_alerts(tenant_id, job_store=job_store, inventory=inventory, target_store=target_store, now=now)
+    alerts = await tenant_alerts(tenant_id, job_store=job_store, inventory=inventory, target_store=target_store, now=now, manual_store=manual_store)
     await apply_handling(tenant_id, alerts, handling_store, now)
     return TenantAlerts(tenantId=tenant_id, counts=count(alerts), alerts=alerts)
 
@@ -230,6 +233,7 @@ async def handle_alert(
     handling_store: AlertHandlingStoreBase = Depends(get_handling_store),
     audit_store: AuditLogStoreBase = Depends(get_audit_store),
     rbac_store: RbacStoreBase = Depends(get_rbac_store),
+    manual_store: ManualCertificateStoreBase = Depends(get_manual_store),
     clock: Clock = Depends(get_clock),
     claims: TokenClaims = Depends(require_any_role(*_WRITE_ROLES)),
 ) -> Alert:
@@ -248,7 +252,7 @@ async def handle_alert(
     if _CONTROL.search(note):
         raise BadRequestError("note must be plain text on one line")
 
-    alerts = await tenant_alerts(tenant_id, job_store=job_store, inventory=inventory, target_store=target_store, now=now)
+    alerts = await tenant_alerts(tenant_id, job_store=job_store, inventory=inventory, target_store=target_store, now=now, manual_store=manual_store)
     alert = next((a for a in alerts if a.alert_id == alert_id), None)
     if alert is None:
         raise NotFoundError(f"no current alert {alert_id} for this customer")
@@ -303,6 +307,7 @@ async def alert_summary(
     target_store: TargetStoreBase = Depends(get_target_store),
     tenant_store: TenantStoreBase = Depends(get_tenant_store),
     handling_store: AlertHandlingStoreBase = Depends(get_handling_store),
+    manual_store: ManualCertificateStoreBase = Depends(get_manual_store),
     clock: Clock = Depends(get_clock),
     claims: TokenClaims = Depends(authenticated_admin_principal),
 ) -> list[TenantAlertCounts]:
@@ -316,7 +321,7 @@ async def alert_summary(
     now = clock.now()
     result: list[TenantAlertCounts] = []
     for tenant in sorted(tenants, key=lambda t: t.tenant_id):
-        alerts = await tenant_alerts(tenant.tenant_id, job_store=job_store, inventory=inventory, target_store=target_store, now=now)
+        alerts = await tenant_alerts(tenant.tenant_id, job_store=job_store, inventory=inventory, target_store=target_store, now=now, manual_store=manual_store)
         await apply_handling(tenant.tenant_id, alerts, handling_store, now)
         result.append(TenantAlertCounts(tenantId=tenant.tenant_id, name=tenant.name, counts=count(alerts)))
     return result
