@@ -71,6 +71,8 @@ class FakeCollector(CloudCollector):
 def collector(app) -> FakeCollector:
     fake = FakeCollector()
     app.state.cloud_collectors["azure"] = fake
+    # The Postgres run has no vault configured: stand in for Key Vault there too.
+    app.state.secret_store = MemorySecretStore()
     return fake
 
 
