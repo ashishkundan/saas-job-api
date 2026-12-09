@@ -293,7 +293,7 @@ async def test_app_service_without_public_part(collector: AzureCollector, azure:
 
     [service] = result.services
     assert (service.status, service.count) == ("ok", 2)
-    assert service.message == "1 certificate found, but Azure doesn't share its public part and no public site serves it"
+    assert service.message == "1 more certificate not listed: Azure doesn't share its public part and no public site serves it"
     by_name = {c.name: c for c in result.certificates}
     assert by_name["kv-backed.example"].der == der(WEB_KV)
     assert by_name["shop.example"].der == der(SHOP)
@@ -371,3 +371,18 @@ def test_fingerprint_matches_inventory_form() -> None:
     # The cloud scanner fingerprints found.der with SHA-256; DER in, DER out.
     assert hashlib.sha256(leaf_from_pkcs7(CHAIN_P7) or b"").hexdigest() == hashlib.sha256(der(AGW)).hexdigest()
 
+
+def test_request_urls_are_not_logged() -> None:
+    import logging
+
+    from saas_job_api.logging_config import configure_logging
+
+    root = logging.getLogger()
+    saved = (root.level, root.handlers[:])
+    try:
+        configure_logging("INFO")
+        # One INFO line per cloud API call would flood the log and name customers' resources.
+        assert not logging.getLogger("httpx").isEnabledFor(logging.INFO)
+    finally:
+        root.setLevel(saved[0])
+        root.handlers[:] = saved[1]

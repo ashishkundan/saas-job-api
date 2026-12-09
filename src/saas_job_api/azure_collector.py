@@ -380,7 +380,7 @@ class AzureCollector(CloudCollector):
                     unreadable += 1
         if unreadable:
             config["_notes"].append(
-                f"{unreadable} certificate{'s' if unreadable != 1 else ''} found, but Azure doesn't share "
+                f"{unreadable} more certificate{'s' if unreadable != 1 else ''} not listed: Azure doesn't share "
                 f"{'their' if unreadable != 1 else 'its'} public part and no public site serves "
                 f"{'them' if unreadable != 1 else 'it'}")
         return found
