@@ -32,6 +32,8 @@ class TenantCreateRequest(BaseModel):
 
     tenant_id: str | None = Field(default=None, alias="tenantId", pattern=TENANT_ID_PATTERN)
     name: str
+    # Where the customer's certificates are (tenancy.CUSTOMER_SOURCES); optional.
+    sources: list[str] | None = None
 
     @field_validator("name")
     @classmethod
@@ -62,6 +64,16 @@ class TenantResponse(BaseModel):
     name: str
     created_at: datetime = Field(alias="createdAt")
     is_active: bool = Field(alias="isActive")
+    # Where the customer's certificates are, e.g. ["azure"]; null = not chosen yet.
+    sources: list[str] | None = None
+
+
+class TenantSourcesRequest(BaseModel):
+    """PUT /admin/v1/tenants/{id}/sources: the customer's admin or a platform admin."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    sources: list[str]
 
 
 class TargetCreateRequest(BaseModel):

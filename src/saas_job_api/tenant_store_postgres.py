@@ -18,12 +18,14 @@ class PostgresTenantStore(TenantStoreBase):
         async with self.pool.acquire() as conn:
             try:
                 await conn.execute(
-                    "INSERT INTO tenants (tenant_id, name, created_at, is_active, plan) VALUES ($1, $2, $3, $4, $5)",
+                    "INSERT INTO tenants (tenant_id, name, created_at, is_active, plan, sources) "
+                    "VALUES ($1, $2, $3, $4, $5, $6)",
                     tenant.tenant_id,
                     tenant.name,
                     tenant.created_at,
                     tenant.is_active,
                     tenant.plan,
+                    _sources_to_db(tenant.sources),
                 )
             except asyncpg.UniqueViolationError:
                 raise ValueError(f"tenant_id already exists: {tenant.tenant_id}")
@@ -43,6 +45,15 @@ class PostgresTenantStore(TenantStoreBase):
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
                 "UPDATE tenants SET name = $2 WHERE tenant_id = $1 RETURNING *", tenant_id, name
+            )
+        if row is None:
+            raise NotFoundError(f"tenant not found: {tenant_id}")
+        return self._row_to_tenant(row)
+
+    async def set_sources(self, tenant_id: str, sources: tuple[str, ...]) -> Tenant:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE tenants SET sources = $2 WHERE tenant_id = $1 RETURNING *", tenant_id, _sources_to_db(sources)
             )
         if row is None:
             raise NotFoundError(f"tenant not found: {tenant_id}")
@@ -69,4 +80,14 @@ class PostgresTenantStore(TenantStoreBase):
             created_at=row["created_at"],
             is_active=row["is_active"],
             plan=row["plan"],
+            sources=_sources_from_db(row.get("sources")),
         )
+
+
+def _sources_to_db(sources: tuple[str, ...] | None) -> str | None:
+    """("websites", "azure") -> "websites,azure"; not chosen -> NULL."""
+    return ",".join(sources) if sources else None
+
+
+def _sources_from_db(value: str | None) -> tuple[str, ...] | None:
+    return tuple(value.split(",")) if value else None

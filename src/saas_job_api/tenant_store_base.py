@@ -25,6 +25,10 @@ class TenantStoreBase(ABC):
         """Rename one tenant and return it. Raise NotFoundError if it doesn't exist."""
 
     @abstractmethod
+    async def set_sources(self, tenant_id: str, sources: tuple[str, ...]) -> Tenant:
+        """Save where the customer's certificates are; NotFoundError if absent."""
+
+    @abstractmethod
     async def set_plan(self, tenant_id: str, plan: str) -> Tenant:
         """Change a customer's subscription plan; NotFoundError if absent."""
 
