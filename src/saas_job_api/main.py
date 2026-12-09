@@ -47,6 +47,7 @@ from .alert_handling_store import MemoryAlertHandlingStore, PostgresAlertHandlin
 from .manual_cert_store import MemoryManualCertificateStore, PostgresManualCertificateStore
 from .cloud_connector_store import MemoryCloudConnectorStore, PostgresCloudConnectorStore
 from .secret_store import KeyVaultSecretStore, MemorySecretStore
+from .azure_collector import AzureCollector, public_tls_fetch
 from .store import create_store, close_store, new_job_id, new_correlation_id
 from .plugin_store_memory import MemoryPluginStore
 from .plugin_store_postgres import PostgresPluginStore
@@ -166,9 +167,15 @@ def create_app(*, settings: Settings | None = None, clock: Clock | None = None) 
             app.state.secret_store = MemorySecretStore()
         else:
             app.state.secret_store = None
-        # One collector per provider, added as each ships (phases 3-5).
+        # One collector per provider, added as each ships (phases 3-5), and
+        # only when switched on (cloud_collectors_enabled).
         if not hasattr(app.state, "cloud_collectors"):
             app.state.cloud_collectors = {}
+            enabled = {p.strip().lower() for p in cfg.cloud_collectors_enabled.split(",") if p.strip()}
+            if "azure" in enabled:
+                app.state.cloud_collectors["azure"] = AzureCollector(
+                    tls_fetch=public_tls_fetch(frozenset(cfg.url_check_ports), cfg.url_check_timeout_seconds)
+                )
 
         app.state.registry_issuer = (
             AzureAcrTokenIssuer(

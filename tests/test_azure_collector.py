@@ -1,0 +1,298 @@
+"""Azure collector (phase 3), against a mock Azure: sign-in, ARM, Key Vault
+and Microsoft Graph answered by an httpx.MockTransport. Nothing reaches Azure."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from urllib.parse import parse_qs
+
+import httpx
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import pkcs7
+from cryptography.x509.oid import NameOID
+
+from saas_job_api.azure_collector import AzureCollector, leaf_from_pkcs7
+from saas_job_api.cloud_connectors import CollectorAuthError
+from saas_job_api.config import Settings
+from saas_job_api.main import create_app
+
+DIRECTORY = "6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f"
+CLIENT = "0b1c2d3e-4f5a-4b6c-9d8e-7f6a5b4c3d2e"
+SUB = "11111111-2222-3333-4444-555555555555"
+SECRET = "test-client-secret-value"
+ALL = ["app-service", "app-gateway", "front-door", "key-vault", "entra-sso"]
+NOW = datetime(2026, 12, 9, tzinfo=timezone.utc)
+
+
+def make_cert(cn: str, *, ca: bool = False, issuer: tuple[x509.Name, Any] | None = None) -> tuple[x509.Certificate, Any]:
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+    issuer_name, issuer_key = issuer or (name, key)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name).issuer_name(issuer_name).public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(NOW - timedelta(days=1)).not_valid_after(NOW + timedelta(days=90))
+        .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
+        .sign(issuer_key, hashes.SHA256())
+    )
+    return cert, key
+
+
+def der(cert: x509.Certificate) -> bytes:
+    return cert.public_bytes(serialization.Encoding.DER)
+
+
+def b64(data: bytes) -> str:
+    return base64.b64encode(data).decode()
+
+
+CA, CA_KEY = make_cert("Test CA", ca=True)
+WEB, _ = make_cert("web.example", issuer=(CA.subject, CA_KEY))
+AGW, _ = make_cert("agw.example", issuer=(CA.subject, CA_KEY))
+AGW_KV, _ = make_cert("agw-kv.example", issuer=(CA.subject, CA_KEY))
+VAULT_CERT, _ = make_cert("api.example", issuer=(CA.subject, CA_KEY))
+FD, _ = make_cert("www.example", issuer=(CA.subject, CA_KEY))
+SAML, _ = make_cert("Microsoft Azure Federated SSO Certificate")
+CHAIN_P7 = pkcs7.serialize_certificates([CA, AGW], serialization.Encoding.DER)
+
+
+class FakeAzure:
+    """Answers the calls the collector makes; records every request."""
+
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.refuse_sign_in: str | None = None
+        self.denied_hosts: set[str] = set()
+        self.subscriptions: list[str] = [SUB]
+        self.list_omits_saml_key = True
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.handle)
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        host, path = request.url.host, request.url.path
+        if host == "login.microsoftonline.com":
+            if self.refuse_sign_in:
+                return httpx.Response(401 if self.refuse_sign_in == "invalid_client" else 400, json={
+                    "error": self.refuse_sign_in,
+                    "error_description": "AADSTS7000215: Invalid client secret provided." if self.refuse_sign_in == "invalid_client"
+                    else "AADSTS90002: Tenant not found.",
+                })
+            scope = parse_qs(request.content.decode())["scope"][0]
+            return httpx.Response(200, json={"access_token": f"token-for-{scope}", "expires_in": 3600})
+        if host in self.denied_hosts:
+            return httpx.Response(403, json={"error": {"code": "Forbidden"}})
+        if host == "management.azure.com":
+            return self.arm(path, request)
+        if host == "kv1.vault.azure.net":
+            return self.vault(path)
+        if host == "graph.microsoft.com":
+            return self.graph(path)
+        return httpx.Response(404)
+
+    def arm(self, path: str, request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer token-for-https://management.azure.com/.default"
+        if path == "/subscriptions":
+            return httpx.Response(200, json={"value": [{"subscriptionId": s, "state": "Enabled"} for s in self.subscriptions]})
+        base = f"/subscriptions/{SUB}"
+        if path == f"{base}/providers/Microsoft.Web/certificates":
+            return httpx.Response(200, json={"value": [
+                {"id": f"{base}/resourceGroups/rg/providers/Microsoft.Web/certificates/web-cert", "name": "web-cert",
+                 "location": "Australia East", "properties": {"cerBlob": b64(der(WEB)), "thumbprint": "x"}},
+            ]})
+        if path == f"{base}/providers/Microsoft.Network/applicationGateways":
+            return httpx.Response(200, json={"value": [{
+                "id": f"{base}/resourceGroups/rg/providers/Microsoft.Network/applicationGateways/agw1", "name": "agw1",
+                "location": "australiaeast",
+                "properties": {"sslCertificates": [
+                    {"id": "agw1/sslCertificates/inline", "name": "inline", "properties": {"publicCertData": b64(CHAIN_P7)}},
+                    {"id": "agw1/sslCertificates/from-kv", "name": "from-kv",
+                     "properties": {"keyVaultSecretId": "https://kv1.vault.azure.net/secrets/agw-kv"}},
+                ]},
+            }]})
+        if path == f"{base}/providers/Microsoft.Cdn/profiles":
+            return httpx.Response(200, json={"value": [
+                {"id": f"{base}/resourceGroups/rg/providers/Microsoft.Cdn/profiles/fd1", "sku": {"name": "Standard_AzureFrontDoor"}},
+                {"id": f"{base}/resourceGroups/rg/providers/Microsoft.Cdn/profiles/cdn1", "sku": {"name": "Standard_Microsoft"}},
+            ]})
+        if path == f"{base}/resourceGroups/rg/providers/Microsoft.Cdn/profiles/fd1/customDomains":
+            return httpx.Response(200, json={"value": [
+                {"id": "fd1/customDomains/www", "properties": {"hostName": "www.example"}},
+            ]})
+        if path == f"{base}/providers/Microsoft.Network/frontDoors":
+            return httpx.Response(200, json={"value": []})
+        if path == f"{base}/resources":
+            assert "Microsoft.KeyVault/vaults" in request.url.params["$filter"]
+            return httpx.Response(200, json={"value": [{"name": "kv1", "location": "australiaeast"}]})
+        return httpx.Response(404)
+
+    def vault(self, path: str) -> httpx.Response:
+        assert not path.startswith("/secrets"), "the collector must never read Key Vault secrets"
+        if path == "/certificates":
+            return httpx.Response(200, json={"value": [{"id": "https://kv1.vault.azure.net/certificates/api"}],
+                                             "nextLink": None})
+        if path == "/certificates/api":
+            return httpx.Response(200, json={"id": "https://kv1.vault.azure.net/certificates/api/v1", "cer": b64(der(VAULT_CERT))})
+        if path == "/certificates/agw-kv":
+            return httpx.Response(200, json={"id": "https://kv1.vault.azure.net/certificates/agw-kv/v1", "cer": b64(der(AGW_KV))})
+        return httpx.Response(404)
+
+    def graph(self, path: str) -> httpx.Response:
+        verify = {"keyId": "k1", "type": "AsymmetricX509Cert", "usage": "Verify", "key": b64(der(SAML))}
+        sign = {"keyId": "k2", "type": "AsymmetricX509Cert", "usage": "Sign", "key": None}
+        if path == "/v1.0/servicePrincipals":
+            listed = {**verify, "key": None} if self.list_omits_saml_key else verify
+            return httpx.Response(200, json={"value": [{"id": "sp1", "displayName": "Payroll SAML", "keyCredentials": [listed, sign]}]})
+        if path == "/v1.0/servicePrincipals/sp1":
+            return httpx.Response(200, json={"id": "sp1", "displayName": "Payroll SAML", "keyCredentials": [verify, sign]})
+        return httpx.Response(404)
+
+
+def config(services: list[str] = ALL, subscriptions: list[str] | None = None) -> dict[str, Any]:
+    return {"directoryId": DIRECTORY, "clientId": CLIENT, "subscriptions": subscriptions or [], "services": services}
+
+
+@pytest.fixture
+def azure() -> FakeAzure:
+    return FakeAzure()
+
+
+@pytest.fixture
+def collector(azure: FakeAzure) -> AzureCollector:
+    async def tls_fetch(host: str) -> bytes:
+        assert host == "www.example"
+        return der(FD)
+
+    return AzureCollector(transport=azure.transport(), tls_fetch=tls_fetch)
+
+
+async def test_collect_reads_every_service(collector: AzureCollector, azure: FakeAzure) -> None:
+    result = await collector.collect(config(), SECRET)
+
+    assert [(s.service, s.status, s.count) for s in result.services] == [
+        ("app-service", "ok", 1), ("app-gateway", "ok", 2), ("front-door", "ok", 1), ("key-vault", "ok", 1), ("entra-sso", "ok", 1),
+    ]
+    by_name = {c.name: c for c in result.certificates}
+    assert by_name["web-cert"].der == der(WEB)
+    assert by_name["web-cert"].region == "australiaeast" and by_name["web-cert"].account == SUB
+    # The leaf of the PKCS#7 chain, not the CA.
+    assert by_name["agw1/inline"].der == der(AGW)
+    # A listener pointing at Key Vault: read through the certificates API.
+    assert by_name["agw1/from-kv"].der == der(AGW_KV)
+    assert by_name["www.example"].der == der(FD) and by_name["www.example"].service == "front-door"
+    assert by_name["api"].der == der(VAULT_CERT) and by_name["api"].resource_id.endswith("/certificates/api/v1")
+    assert by_name["Payroll SAML"].der == der(SAML) and by_name["Payroll SAML"].account == DIRECTORY
+    # Only the Verify credential: one SAML certificate, not two.
+    assert sum(c.service == "entra-sso" for c in result.certificates) == 1
+
+
+async def test_never_asks_for_a_private_key_and_never_sends_the_secret_elsewhere(collector: AzureCollector, azure: FakeAzure) -> None:
+    await collector.collect(config(), SECRET)
+
+    for request in azure.requests:
+        assert "/secrets" not in request.url.path
+        assert "pfxBlob" not in str(request.url)
+        assert request.method in {"GET", "POST"}
+        if request.method == "POST":
+            assert request.url.host == "login.microsoftonline.com"
+        else:
+            assert SECRET not in str(request.url) and SECRET not in str(request.headers)
+    # One sign-in per audience: ARM, Key Vault, Graph.
+    scopes = sorted(parse_qs(r.content.decode())["scope"][0] for r in azure.requests if r.method == "POST")
+    assert scopes == ["https://graph.microsoft.com/.default", "https://management.azure.com/.default", "https://vault.azure.net/.default"]
+
+
+async def test_test_makes_cheap_reads_and_returns_no_certificates(collector: AzureCollector, azure: FakeAzure) -> None:
+    results = await collector.test(config(), SECRET)
+
+    assert [(r.service, r.status) for r in results] == [(s, "ok") for s in ALL]
+    paths = [r.url.path for r in azure.requests]
+    assert "/certificates/api" not in paths  # no certificate bodies fetched while testing
+    assert not any(p.endswith("/customDomains") for p in paths)
+
+
+async def test_wrong_secret_is_refused_in_plain_words(collector: AzureCollector, azure: FakeAzure) -> None:
+    azure.refuse_sign_in = "invalid_client"
+    with pytest.raises(CollectorAuthError) as raised:
+        await collector.test(config(), SECRET)
+    message = str(raised.value)
+    assert "AADSTS7000215" in message and "client secret" in message
+    assert SECRET not in message
+
+
+async def test_unknown_directory(collector: AzureCollector, azure: FakeAzure) -> None:
+    azure.refuse_sign_in = "invalid_request"
+    with pytest.raises(CollectorAuthError, match="directory"):
+        await collector.collect(config(), SECRET)
+
+
+async def test_missing_secret_is_refused(collector: AzureCollector) -> None:
+    with pytest.raises(CollectorAuthError, match="No client secret"):
+        await collector.collect(config(), None)
+
+
+async def test_a_closed_vault_is_partial_not_failed(collector: AzureCollector, azure: FakeAzure) -> None:
+    azure.denied_hosts.add("kv1.vault.azure.net")
+    result = await collector.collect(config(), SECRET)
+
+    status = {s.service: s for s in result.services}
+    assert status["key-vault"].status == "denied" and "403" in (status["key-vault"].message or "")
+    assert status["app-service"].status == "ok"
+    # The Key Vault-backed listener can't be read; the inline one still is.
+    assert {c.name for c in result.certificates if c.service == "app-gateway"} == {"agw1/inline"}
+
+
+async def test_no_graph_permission_denies_only_entra(collector: AzureCollector, azure: FakeAzure) -> None:
+    azure.denied_hosts.add("graph.microsoft.com")
+    results = await collector.test(config(), SECRET)
+    assert {r.service: r.status for r in results} == {
+        "app-service": "ok", "app-gateway": "ok", "front-door": "ok", "key-vault": "ok", "entra-sso": "denied"}
+
+
+async def test_no_readable_subscription(collector: AzureCollector, azure: FakeAzure) -> None:
+    azure.subscriptions = []
+    results = await collector.test(config(), SECRET)
+    status = {r.service: r for r in results}
+    assert status["app-service"].status == "denied" and "Reader" in (status["app-service"].message or "")
+    assert status["entra-sso"].status == "ok"
+
+
+async def test_chosen_subscriptions_are_not_listed(collector: AzureCollector, azure: FakeAzure) -> None:
+    await collector.collect(config(["app-service"], subscriptions=[SUB.upper()]), SECRET)
+    assert "/subscriptions" not in [r.url.path for r in azure.requests]
+
+
+async def test_only_turned_on_services_are_read(collector: AzureCollector, azure: FakeAzure) -> None:
+    result = await collector.collect(config(["entra-sso"]), SECRET)
+    assert [s.service for s in result.services] == ["entra-sso"]
+    assert not any(r.url.host == "management.azure.com" for r in azure.requests)
+
+
+def test_leaf_from_pkcs7() -> None:
+    assert leaf_from_pkcs7(CHAIN_P7) == der(AGW)
+    assert leaf_from_pkcs7(der(WEB)) == der(WEB)  # plain DER passes through
+    assert leaf_from_pkcs7(b"not a certificate") is None
+    assert leaf_from_pkcs7(None) is None
+
+
+async def test_collector_is_off_unless_switched_on() -> None:
+    off = create_app(settings=Settings(cloud_scanner_enabled=False, scheduler_enabled=False))
+    async with off.router.lifespan_context(off):
+        assert "azure" not in off.state.cloud_collectors
+    on = create_app(settings=Settings(cloud_scanner_enabled=False, scheduler_enabled=False, cloud_collectors_enabled="azure"))
+    async with on.router.lifespan_context(on):
+        assert isinstance(on.state.cloud_collectors["azure"], AzureCollector)
+
+
+def test_fingerprint_matches_inventory_form() -> None:
+    # The cloud scanner fingerprints found.der with SHA-256; DER in, DER out.
+    assert hashlib.sha256(leaf_from_pkcs7(CHAIN_P7) or b"").hexdigest() == hashlib.sha256(der(AGW)).hexdigest()
+
