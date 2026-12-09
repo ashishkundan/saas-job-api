@@ -29,6 +29,10 @@ class TenantStoreBase(ABC):
         """Save where the customer's certificates are; NotFoundError if absent."""
 
     @abstractmethod
+    async def set_wanted(self, tenant_id: str, wanted: tuple[str, ...]) -> Tenant:
+        """Save the coming-soon features the customer needs; NotFoundError if absent."""
+
+    @abstractmethod
     async def set_plan(self, tenant_id: str, plan: str) -> Tenant:
         """Change a customer's subscription plan; NotFoundError if absent."""
 
