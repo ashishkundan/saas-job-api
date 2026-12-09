@@ -34,6 +34,10 @@ def configure_logging(level: str = "INFO") -> None:
     # Set library log levels to WARNING
     logging.getLogger("asyncpg").setLevel(logging.WARNING)
     logging.getLogger("uvicorn").setLevel(logging.WARNING)
+    # httpx logs every request URL at INFO (one line per cloud API call in a
+    # cloud connector scan): noise, and the URLs name customers' resources.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 def get_logger(name: str) -> logging.LoggerAdapter:
