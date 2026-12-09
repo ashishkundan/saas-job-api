@@ -5,6 +5,8 @@ to this tenant before a schedule can be created against it."""
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from fastapi import APIRouter, Depends, Request
 
 from ..audit import record_audit_event
@@ -31,6 +33,9 @@ router = APIRouter(prefix="/admin/v1/tenants/{tenant_id}/schedules", tags=["sche
 # Shortest allowed interval: keeps a typo (e.g. 5 instead of 300) from
 # flooding the job queue.
 MIN_INTERVAL_SECONDS = 300
+# A nextRunAt this close to now (the portal's Scan now sends its own clock's
+# "now") means a person asked for the run.
+RUN_NOW_WINDOW = timedelta(minutes=5)
 
 _WRITE_ROLES = (AdminRole.PLATFORM_ADMIN, AdminRole.TENANT_ADMIN)
 
@@ -233,6 +238,8 @@ async def update_schedule(
         schedule.interval_seconds = body.interval_seconds
     if body.next_run_at is not None:
         schedule.next_run_at = body.next_run_at
+        # Scan now: the run is due at once, so it was asked for by a person.
+        schedule.run_requested = body.next_run_at <= now + RUN_NOW_WINDOW
     if body.enabled is not None:
         schedule.enabled = body.enabled
         # A time-of-day schedule resumed after a pause waits for its next

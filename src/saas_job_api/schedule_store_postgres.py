@@ -59,11 +59,11 @@ class PostgresScheduleStore(ScheduleStoreBase):
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
                 "UPDATE schedules SET interval_seconds = $1, enabled = $2, next_run_at = $3, "
-                "time_of_day = $4, days_of_week = $5, time_zone = $6 "
+                "time_of_day = $4, days_of_week = $5, time_zone = $6, run_requested = $9 "
                 "WHERE schedule_id = $7 AND tenant_id = $8 RETURNING *",
                 schedule.interval_seconds, schedule.enabled, schedule.next_run_at,
                 schedule.time_of_day, _days_to_db(schedule.days_of_week), schedule.time_zone,
-                schedule.schedule_id, schedule.tenant_id,
+                schedule.schedule_id, schedule.tenant_id, schedule.run_requested,
             )
         if row is None:
             raise NotFoundError(f"schedule not found: {schedule.schedule_id}")
@@ -103,7 +103,8 @@ class PostgresScheduleStore(ScheduleStoreBase):
                     schedule = self._row_to_schedule(row)
                     next_run_at = next_run_after(schedule, now)
                     await conn.execute(
-                        "UPDATE schedules SET next_run_at = $1, last_run_at = $2 WHERE schedule_id = $3",
+                        "UPDATE schedules SET next_run_at = $1, last_run_at = $2, run_requested = false "
+                        "WHERE schedule_id = $3",
                         next_run_at,
                         now,
                         row["schedule_id"],
@@ -129,6 +130,7 @@ class PostgresScheduleStore(ScheduleStoreBase):
             time_of_day=row["time_of_day"],
             days_of_week=_days_from_db(row["days_of_week"]),
             time_zone=row["time_zone"],
+            run_requested=bool(row.get("run_requested") or False),
         )
 
 

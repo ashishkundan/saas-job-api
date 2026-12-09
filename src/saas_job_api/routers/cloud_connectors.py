@@ -427,7 +427,7 @@ async def scan_connector_now(
         raise ConflictError("This connector has no schedule.")
     now = clock.now()
     schedule = schedules[0]
-    await schedule_store.update(replace(schedule, next_run_at=now, enabled=True))
+    await schedule_store.update(replace(schedule, next_run_at=now, enabled=True, run_requested=True))
     await record_audit_event(
         audit_store, event_type="CLOUD_CONNECTOR_SCAN_REQUESTED", actor=claims.subject, tenant_id=tenant_id,
         resource_type="cloud_connector", resource_id=connector_id, now=now, detail={"scheduleId": schedule.schedule_id},

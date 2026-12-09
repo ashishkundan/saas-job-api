@@ -143,3 +143,7 @@ class Schedule:
     time_of_day: str | None = None
     days_of_week: tuple[str, ...] = ()
     time_zone: str | None = None
+    # Someone asked for this run (Scan now moves next_run_at to now): the job
+    # the next scheduler pass creates is marked as run by a person, then this
+    # is cleared.
+    run_requested: bool = False

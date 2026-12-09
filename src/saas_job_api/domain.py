@@ -61,6 +61,10 @@ class JobHistoryEntry:
     # The plugin the job ran (payload pluginRef), e.g. "tls-scanner"; kept so a
     # scan of a since-deleted target still says what it was.
     plugin_ref: str | None = None
+    # A person asked for it (Scan now), even though a schedule created it.
+    run_requested: bool = False
+    # The target's name when the job was created, for a target deleted since.
+    target_name: str | None = None
 
 
 def history_entry(job: JobRecord, *, requested_at: datetime, finished_at: datetime | None) -> JobHistoryEntry:
@@ -84,6 +88,8 @@ def history_entry(job: JobRecord, *, requested_at: datetime, finished_at: dateti
         plugin_error_code=job.plugin_error_code,
         run_steps=job.run_steps,
         plugin_ref=payload.get("pluginRef") if isinstance(payload.get("pluginRef"), str) else None,
+        run_requested=job.run_requested,
+        target_name=job.target_name,
     )
 
 
@@ -131,6 +137,11 @@ class JobRecord:
     # What the gateway did during the run, as it reported with the result or
     # failure: [{"at": ISO time, "step": name, ...identifiers}]. None if not sent.
     run_steps: list[dict[str, Any]] | None = None
+    # A person asked for this run (Scan now) though a schedule created the job.
+    run_requested: bool = False
+    # The target's name when the job was created (Scan history keeps it after
+    # the target is deleted). Never sent to the gateway.
+    target_name: str | None = None
 
     def is_eligible(self, now: datetime) -> bool:
         if self.state == JobState.AVAILABLE:

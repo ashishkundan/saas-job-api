@@ -129,3 +129,21 @@ async def test_other_customers_never_see_it(app, client, clock) -> None:
     assert (await client.get(URL, headers=platform)).status_code == 200
     assert (await client.get("/admin/v1/tenants/nope/jobs", headers=platform)).status_code == 404
     assert (await client.get(URL)).status_code == 401
+
+
+async def test_deleted_target_keeps_its_name(app, client, clock) -> None:
+    viewer = await login(app, client, "viewer", AdminRole.TENANT_VIEWER, TEST_TENANT_ID)
+    record = job("job-named", clock.now())
+    record.target_name = "Web 1"
+    await app.state.store.seed(record)
+    await app.state.target_store.delete(TEST_TENANT_ID, TEST_TARGET_ID)
+    item = (await client.get(URL, headers=viewer)).json()[0]
+    assert item["targetName"] == "Web 1" and item["host"] is None
+
+
+async def test_scan_now_on_a_schedule_is_run_by_a_person(app, client, clock) -> None:
+    viewer = await login(app, client, "viewer", AdminRole.TENANT_VIEWER, TEST_TENANT_ID)
+    record = job("job-asked", clock.now(), schedule_id="sched-1")
+    record.run_requested = True
+    await app.state.store.seed(record)
+    assert (await client.get(URL, headers=viewer)).json()[0]["trigger"] == "manual"

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from .calendar_schedule import next_run_after
@@ -44,6 +44,7 @@ class MemoryScheduleStore(ScheduleStoreBase):
             current.time_of_day = schedule.time_of_day
             current.days_of_week = schedule.days_of_week
             current.time_zone = schedule.time_zone
+            current.run_requested = schedule.run_requested
             return current
 
     async def delete_for_target(self, tenant_id: str, target_id: str) -> int:
@@ -65,7 +66,10 @@ class MemoryScheduleStore(ScheduleStoreBase):
             due = [s for s in self._schedules.values() if s.enabled and s.next_run_at <= now]
             due.sort(key=lambda s: s.next_run_at)
             claimed = due[: max(limit, 0)]
+            result = []
             for schedule in claimed:
                 schedule.last_run_at = now
                 schedule.next_run_at = next_run_after(schedule, now)
-            return list(claimed)
+                result.append(replace(schedule))  # keeps run_requested for this pass
+                schedule.run_requested = False
+            return result
