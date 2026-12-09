@@ -88,6 +88,7 @@ async def create_job(
         tenant_id=target.tenant_id,
         target_id=target.target_id,
         assigned_gateway_id=job_assignee(target),
+        target_name=target.name,
     )
     await store.seed(record)
     return {

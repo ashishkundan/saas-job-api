@@ -429,3 +429,21 @@ async def test_open_jobs_of_other_schedules_or_manual_jobs_do_not_block() -> Non
 
     # Both schedules fire despite the open manual job, and neither blocks the other.
     assert await _tick(schedule_store, target_store, job_store, NOW) == 2
+
+
+async def test_scan_now_marks_only_the_job_it_asked_for() -> None:
+    schedule_store, target_store, job_store = await _stores()
+    await schedule_store.create(_schedule(run_requested=True))
+    clock = FakeClock(NOW)
+
+    assert await run_scheduler_tick(schedule_store=schedule_store, target_store=target_store, job_store=job_store, clock=clock) == 1
+    [asked] = await job_store.list_all()
+    assert asked.run_requested is True and asked.target_name == "web-01"
+    assert (await schedule_store.get("tenant-1", "sched-1")).run_requested is False
+
+    clock.advance(3600)
+    for j in await job_store.list_all():
+        j.state = JobState.COMPLETED  # the first run finished
+    assert await run_scheduler_tick(schedule_store=schedule_store, target_store=target_store, job_store=job_store, clock=clock) == 1
+    scheduled = [j for j in await job_store.list_all() if j.job_id != asked.job_id][0]
+    assert scheduled.run_requested is False and scheduled.target_name == "web-01"

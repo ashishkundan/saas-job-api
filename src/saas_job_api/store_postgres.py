@@ -32,8 +32,9 @@ class PostgresJobStore(JobStoreBase):
                 await conn.execute(
                     "INSERT INTO jobs (job_id, job_type, manifest_version, priority, payload, "
                     "max_attempts, state, correlation_id, trace_id, scheduled_at, "
-                    "acknowledged_receipts, created_at, updated_at, tenant_id, target_id, assigned_gateway_id) "
-                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13, $14, $15)",
+                    "acknowledged_receipts, created_at, updated_at, tenant_id, target_id, assigned_gateway_id, "
+                    "run_requested, target_name) "
+                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13, $14, $15, $16, $17)",
                     record.job_id,
                     record.job_type,
                     record.manifest_version,
@@ -49,6 +50,8 @@ class PostgresJobStore(JobStoreBase):
                     record.tenant_id,
                     record.target_id,
                     record.assigned_gateway_id,
+                    record.run_requested,
+                    record.target_name,
                 )
             except asyncpg.UniqueViolationError:
                 raise ValueError(f"job_id already exists: {record.job_id}")
@@ -401,6 +404,8 @@ class PostgresJobStore(JobStoreBase):
             failed_at=row["failed_at"],
             plugin_error_code=row["plugin_error_code"],
             run_steps=json.loads(row["run_steps"]) if row.get("run_steps") else None,
+            run_requested=bool(row.get("run_requested") or False),
+            target_name=row.get("target_name"),
             acknowledged_receipts=set(
                 tuple(pair) for pair in json.loads(row["acknowledged_receipts"])
             ),

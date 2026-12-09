@@ -290,6 +290,8 @@ async def test_scan_now_runs_at_the_next_scheduler_pass(app, client, cust, colle
     resp = await client.post(f"{BASE}/{saved['connectorId']}/scan", headers=cust)
     assert resp.status_code == 202 and resp.json()["targetId"] == saved["targetId"]
     assert await _tick(app) == 1
+    asked = max(await app.state.store.list_all(), key=lambda j: j.scheduled_at)
+    assert asked.run_requested is True and asked.target_name
 
 
 async def _scan_fails(app, code: str) -> None:

@@ -127,3 +127,17 @@ async def test_patch_is_audited(app, client, admin, target) -> None:
 
     events = [e for e in await app.state.audit_store.list_recent(tenant_id=tenant) if e.event_type == "SCHEDULE_UPDATED"]
     assert len(events) == 1 and events[0].detail == {"enabled": False}
+
+
+async def test_next_run_now_is_a_scan_now(app, client, admin, target) -> None:
+    tenant, target_id = target
+    await _create(client, admin, tenant, target_id, nextRunAt="2030-01-01T00:00:00Z")
+    url = f"/admin/v1/tenants/{tenant}/schedules/s1"
+    store = app.state.schedule_store
+
+    resp = await client.patch(url, headers=admin, json={"nextRunAt": "2030-06-01T02:00:00Z"})
+    assert resp.status_code == 200 and (await store.get(tenant, "s1")).run_requested is False
+
+    now = app.state.clock.now().isoformat()
+    resp = await client.patch(url, headers=admin, json={"nextRunAt": now})
+    assert resp.status_code == 200 and (await store.get(tenant, "s1")).run_requested is True

@@ -130,6 +130,8 @@ async def run_scheduler_tick(
             tenant_id=target.tenant_id,
             target_id=target.target_id,
             assigned_gateway_id=job_assignee(target),
+            run_requested=schedule.run_requested,
+            target_name=target.name,
         )
         await job_store.seed(record)
         created += 1
