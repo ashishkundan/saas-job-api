@@ -94,6 +94,9 @@ class Settings(BaseSettings):
     connector_key_vault_name: str = ""
     aws_principal_arn: str = ""
     connector_tests_per_minute: int = 10
+    # Which providers' collectors are switched on, comma-separated
+    # ("azure"). Empty: none, so no cloud can be connected yet.
+    cloud_collectors_enabled: str = ""
 
     # Phase 1.4: GatewayStatus derivation thresholds (settings, not
     # hard-coded, per the doc's explicit guidance). Assumes a ~60s Gateway

@@ -1,0 +1,525 @@
+"""Azure collector (cloud and manual sources spec, phase 3).
+
+Reads the certificates a customer's Azure directory holds, with the app
+registration (client ID + secret) the customer gave read-only access:
+
+  app-service  Microsoft.Web/certificates: the public certificate (cerBlob)
+  app-gateway  Application Gateway SSL certificates (publicCertData, PKCS#7),
+               or the Key Vault certificate a listener points at
+  front-door   Front Door custom domains (Standard/Premium and classic): the
+               certificate each domain serves, read with one TLS handshake
+               through the cloud scanner's public-only path
+  key-vault    every certificate in every vault the app can see (the public
+               "cer" part only)
+  entra-sso    SAML signing certificates of enterprise apps (the "Verify"
+               key credentials Microsoft Graph returns, public part only)
+
+Only read calls are made. Private keys are never requested: Key Vault is
+read through its certificates API (never secrets), App Service's pfxBlob is
+never asked for, and Graph returns no private key.
+
+Every HTTP call goes through one httpx client, so tests pass a mock transport.
+"""
+
+from __future__ import annotations
+
+import base64
+import logging
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import quote, urlsplit
+
+import httpx
+from cryptography import x509
+from cryptography.hazmat.primitives.serialization import Encoding, pkcs7
+
+from .cloud_connectors import (
+    CloudCollector,
+    CollectorAuthError,
+    CollectResult,
+    FoundCertificate,
+    ServiceResult,
+)
+
+logger = logging.getLogger(__name__)
+
+LOGIN = "https://login.microsoftonline.com"
+ARM = "https://management.azure.com"
+GRAPH = "https://graph.microsoft.com"
+ARM_SCOPE = "https://management.azure.com/.default"
+VAULT_SCOPE = "https://vault.azure.net/.default"
+GRAPH_SCOPE = "https://graph.microsoft.com/.default"
+
+SUBSCRIPTIONS_API = "2022-12-01"
+RESOURCES_API = "2021-04-01"
+WEB_API = "2023-12-01"
+NETWORK_API = "2023-09-01"
+CDN_API = "2024-02-01"
+FRONT_DOOR_CLASSIC_API = "2021-06-01"
+VAULT_API = "7.4"
+
+HTTP_TIMEOUT = 30.0
+MAX_PAGES = 50  # per list; a runaway nextLink loop stops here
+DENIED_MESSAGE = "{code}: the app has no read access to this service"
+
+# host -> DER of the certificate that host serves on 443.
+TlsFetch = Callable[[str], Awaitable[bytes]]
+
+
+class _Denied(Exception):
+    """403/401 from a service: the app lacks the read permission."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(DENIED_MESSAGE.format(code=f"{status} {'Forbidden' if status == 403 else 'Unauthorized'}"))
+
+
+class _Failed(Exception):
+    """Any other failure reading a service (message has no secrets)."""
+
+
+@dataclass(slots=True)
+class _Session:
+    """Tokens for one run (one per audience, fetched on first use)."""
+
+    client: httpx.AsyncClient
+    directory: str
+    client_id: str
+    secret: str
+    tokens: dict[str, str] = field(default_factory=dict)
+    token_errors: dict[str, Exception] = field(default_factory=dict)
+
+    async def token(self, scope: str) -> str:
+        if scope in self.tokens:
+            return self.tokens[scope]
+        if scope in self.token_errors:
+            raise self.token_errors[scope]
+        try:
+            response = await self.client.post(
+                f"{LOGIN}/{quote(self.directory)}/oauth2/v2.0/token",
+                data={"grant_type": "client_credentials", "client_id": self.client_id,
+                      "client_secret": self.secret, "scope": scope},
+            )
+        except httpx.HTTPError as exc:
+            raise _Failed(f"couldn't reach Microsoft sign-in ({type(exc).__name__})") from None
+        if response.status_code != 200:
+            error = _sign_in_error(response)
+            self.token_errors[scope] = error
+            raise error
+        value = response.json().get("access_token")
+        if not value:
+            raise _Failed("Microsoft sign-in returned no token")
+        self.tokens[scope] = value
+        return value
+
+    async def get(self, url: str, scope: str, params: dict[str, str] | None = None) -> dict[str, Any]:
+        token = await self.token(scope)
+        try:
+            response = await self.client.get(url, params=params, headers={"Authorization": f"Bearer {token}"})
+        except httpx.HTTPError as exc:
+            raise _Failed(f"couldn't reach {urlsplit(url).hostname} ({type(exc).__name__})") from None
+        if response.status_code in (401, 403):
+            raise _Denied(response.status_code)
+        if response.status_code == 404:
+            raise _Failed("404 Not Found")
+        if response.status_code >= 400:
+            raise _Failed(f"{response.status_code} {_error_code(response)}".strip())
+        return response.json()
+
+    async def pages(self, url: str, scope: str, params: dict[str, str] | None = None) -> list[dict[str, Any]]:
+        """Every item of a paged list (ARM/Key Vault nextLink, Graph @odata.nextLink)."""
+        items: list[dict[str, Any]] = []
+        next_url: str | None = url
+        next_params = params
+        for _ in range(MAX_PAGES):
+            if not next_url:
+                break
+            body = await self.get(next_url, scope, next_params)
+            items.extend(body.get("value") or [])
+            next_url = body.get("nextLink") or body.get("@odata.nextLink")
+            next_params = None  # the next link carries its own query
+        return items
+
+
+def _error_code(response: httpx.Response) -> str:
+    try:
+        error = response.json().get("error")
+    except ValueError:
+        return ""
+    if isinstance(error, dict):
+        return str(error.get("code") or "")
+    return str(error or "")
+
+
+_AADSTS = re.compile(r"AADSTS\d+")
+
+
+def _sign_in_error(response: httpx.Response) -> Exception:
+    """The words for a refused sign-in. Never includes the secret."""
+    try:
+        body = response.json()
+    except ValueError:
+        body = {}
+    description = str(body.get("error_description") or "")
+    code = _AADSTS.search(description)
+    code_text = f" ({code.group(0)})" if code else ""
+    error = str(body.get("error") or "")
+    if error in {"invalid_client", "unauthorized_client"} or "AADSTS7000215" in description:
+        return CollectorAuthError(
+            f"Azure refused the app's sign-in{code_text}: check the client ID and client secret, and that the secret hasn't expired."
+        )
+    if error in {"invalid_request", "invalid_tenant"} or "AADSTS90002" in description:
+        return CollectorAuthError(f"Azure doesn't know that directory{code_text}: check the directory (tenant) ID.")
+    if error == "invalid_scope":
+        return _Failed(f"the app can't ask for this access{code_text}")
+    return CollectorAuthError(f"Azure refused the app's sign-in{code_text}.")
+
+
+# ── Certificates from what Azure returns ──
+
+
+def _b64(value: Any) -> bytes | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return base64.b64decode(value + "=" * (-len(value) % 4))
+    except ValueError:
+        return None
+
+
+def _der_of(raw: bytes | None) -> bytes | None:
+    """A DER certificate, or None if it doesn't parse as one."""
+    if not raw:
+        return None
+    try:
+        x509.load_der_x509_certificate(raw)
+    except ValueError:
+        return None
+    return raw
+
+
+def leaf_from_pkcs7(raw: bytes | None) -> bytes | None:
+    """The end-entity certificate of a PKCS#7 chain (Application Gateway's
+    publicCertData); a plain DER certificate is returned as it is."""
+    if not raw:
+        return None
+    try:
+        certs = pkcs7.load_der_pkcs7_certificates(raw)
+    except ValueError:
+        return _der_of(raw)
+    if not certs:
+        return None
+    issuers = {c.issuer for c in certs}
+    for cert in certs:
+        try:
+            is_ca = cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+        except x509.ExtensionNotFound:
+            is_ca = False
+        if not is_ca and (cert.subject not in issuers or len(certs) == 1):
+            return cert.public_bytes(Encoding.DER)
+    return certs[0].public_bytes(Encoding.DER)
+
+
+_SUB = re.compile(r"^/subscriptions/([^/]+)", re.IGNORECASE)
+
+
+def _subscription_of(resource_id: str) -> str | None:
+    match = _SUB.match(resource_id or "")
+    return match.group(1).lower() if match else None
+
+
+def _vault_certificate_url(key_vault_id: str) -> str | None:
+    """https://v.vault.azure.net/secrets/name[/version] -> .../certificates/name[/version]
+    (the certificate API returns the public part only; the secret would carry the key)."""
+    parts = urlsplit(key_vault_id or "")
+    if parts.scheme != "https" or not (parts.hostname or "").endswith(".vault.azure.net"):
+        return None
+    segments = [s for s in parts.path.split("/") if s]
+    if len(segments) < 2 or segments[0] not in {"secrets", "certificates"}:
+        return None
+    return f"https://{parts.hostname}/certificates/{'/'.join(segments[1:3])}"
+
+
+# ── The collector ──
+
+
+ServiceReader = Callable[["_Session", list[str], dict[str, Any]], Awaitable[list[FoundCertificate]]]
+
+
+async def _list_resources(session: _Session, sub: str, resource_type: str, api_version: str) -> list[dict[str, Any]]:
+    """Every resource of one type the app can read in a subscription.
+
+    The subscription-wide list needs Reader on the whole subscription. When
+    the customer gave Reader on some resource groups only, Azure refuses that
+    list; the general resource list still shows what the app may read, and
+    each of those is then read on its own.
+    """
+    try:
+        return await session.pages(
+            f"{ARM}/subscriptions/{sub}/providers/{resource_type}", ARM_SCOPE, {"api-version": api_version})
+    except _Denied:
+        listed = await session.pages(
+            f"{ARM}/subscriptions/{sub}/resources", ARM_SCOPE,
+            {"api-version": RESOURCES_API, "$filter": f"resourceType eq '{resource_type}'"})
+        return [await session.get(f"{ARM}{item['id']}", ARM_SCOPE, {"api-version": api_version})
+                for item in listed if item.get("id")]
+
+
+class AzureCollector(CloudCollector):
+    provider = "azure"
+
+    def __init__(
+        self,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+        tls_fetch: TlsFetch | None = None,
+    ) -> None:
+        self._transport = transport
+        self._tls_fetch = tls_fetch
+
+    # Public API (CloudCollector)
+
+    async def test(self, config: dict[str, Any], secret: str | None) -> list[ServiceResult]:
+        return (await self._run(config, secret, full=False)).services
+
+    async def collect(self, config: dict[str, Any], secret: str | None) -> CollectResult:
+        return await self._run(config, secret, full=True)
+
+    # One run
+
+    async def _run(self, config: dict[str, Any], secret: str | None, *, full: bool) -> CollectResult:
+        if not secret:
+            raise CollectorAuthError("No client secret is stored for this connector: edit it and enter the secret.")
+        services: list[str] = list(config.get("services") or [])
+        async with httpx.AsyncClient(transport=self._transport, timeout=HTTP_TIMEOUT) as client:
+            session = _Session(client, str(config["directoryId"]), str(config["clientId"]), secret)
+            # The first sign-in decides whether the credentials work at all.
+            try:
+                await session.token(ARM_SCOPE if any(s != "entra-sso" for s in services) else GRAPH_SCOPE)
+            except _Failed as exc:
+                raise CollectorAuthError(str(exc)) from None
+            subscriptions: list[str] = []
+            subscription_error: Exception | None = None
+            if any(s in ARM_SERVICES for s in services):
+                try:
+                    subscriptions = await self._subscriptions(session, config)
+                except (_Denied, _Failed) as exc:
+                    subscription_error = exc
+            result = CollectResult()
+            for service in services:
+                reader = self._readers().get(service)
+                if reader is None:
+                    result.services.append(ServiceResult(service, "error", "this service isn't supported"))
+                    continue
+                if service in ARM_SERVICES:
+                    if subscription_error is not None:
+                        result.services.append(_result_for(service, subscription_error))
+                        continue
+                    if not subscriptions:
+                        result.services.append(ServiceResult(
+                            service, "denied", "the app can't read any subscription: give it Reader on the subscriptions"))
+                        continue
+                try:
+                    found = await reader(session, subscriptions, {**config, "_full": full})
+                except (_Denied, _Failed, CollectorAuthError) as exc:
+                    result.services.append(_result_for(service, exc))
+                    continue
+                except Exception as exc:  # one service's bug must not lose the others
+                    logger.exception("azure collector: service failed", extra={"service": service})
+                    result.services.append(ServiceResult(service, "error", f"couldn't read this service ({type(exc).__name__})"))
+                    continue
+                result.services.append(ServiceResult(service, "ok", count=len(found)))
+                if full:
+                    result.certificates.extend(found)
+            return result
+
+    def _readers(self) -> dict[str, ServiceReader]:
+        return {
+            "app-service": self._app_service,
+            "app-gateway": self._app_gateway,
+            "front-door": self._front_door,
+            "key-vault": self._key_vault,
+            "entra-sso": self._entra_sso,
+        }
+
+    async def _subscriptions(self, session: _Session, config: dict[str, Any]) -> list[str]:
+        chosen = [s.lower() for s in config.get("subscriptions") or []]
+        if chosen:
+            return chosen
+        items = await session.pages(f"{ARM}/subscriptions", ARM_SCOPE, {"api-version": SUBSCRIPTIONS_API})
+        return sorted({str(i.get("subscriptionId")).lower() for i in items
+                       if i.get("subscriptionId") and i.get("state", "Enabled") == "Enabled"})
+
+    # Services. Each returns the certificates found; with _full False it
+    # makes one cheap read per subscription (a test) and returns what it saw.
+
+    async def _app_service(self, session: _Session, subscriptions: list[str], config: dict[str, Any]) -> list[FoundCertificate]:
+        found: list[FoundCertificate] = []
+        for sub in subscriptions if config["_full"] else subscriptions[:1]:
+            items = await _list_resources(session, sub, "Microsoft.Web/certificates", WEB_API)
+            for item in items:
+                der = _der_of(_b64((item.get("properties") or {}).get("cerBlob")))
+                if der:
+                    found.append(FoundCertificate(
+                        der=der, service="app-service", resource_id=str(item.get("id") or ""),
+                        region=_region(item), account=sub, name=str(item.get("name") or "") or None))
+        return found
+
+    async def _app_gateway(self, session: _Session, subscriptions: list[str], config: dict[str, Any]) -> list[FoundCertificate]:
+        found: list[FoundCertificate] = []
+        for sub in subscriptions if config["_full"] else subscriptions[:1]:
+            gateways = await _list_resources(session, sub, "Microsoft.Network/applicationGateways", NETWORK_API)
+            for gateway in gateways:
+                for cert in (gateway.get("properties") or {}).get("sslCertificates") or []:
+                    props = cert.get("properties") or {}
+                    der = leaf_from_pkcs7(_b64(props.get("publicCertData")))
+                    if der is None and props.get("keyVaultSecretId") and config["_full"]:
+                        der = await self._vault_certificate(session, str(props["keyVaultSecretId"]))
+                    if der:
+                        found.append(FoundCertificate(
+                            der=der, service="app-gateway", resource_id=str(cert.get("id") or gateway.get("id") or ""),
+                            region=_region(gateway), account=sub,
+                            name=f"{gateway.get('name')}/{cert.get('name')}" if cert.get("name") else gateway.get("name")))
+        return found
+
+    async def _vault_certificate(self, session: _Session, key_vault_id: str) -> bytes | None:
+        url = _vault_certificate_url(key_vault_id)
+        if url is None:
+            return None
+        try:
+            body = await session.get(url, VAULT_SCOPE, {"api-version": VAULT_API})
+        except (_Denied, _Failed):
+            return None  # the listener's own certificate data was empty and the vault is closed to us
+        return _der_of(_b64(body.get("cer")))
+
+    async def _front_door(self, session: _Session, subscriptions: list[str], config: dict[str, Any]) -> list[FoundCertificate]:
+        found: list[FoundCertificate] = []
+        for sub in subscriptions if config["_full"] else subscriptions[:1]:
+            # Front Door Standard/Premium: profiles -> custom domains.
+            profiles = await _list_resources(session, sub, "Microsoft.Cdn/profiles", CDN_API)
+            domains: list[tuple[str, str, str | None]] = []  # (host, resource id, region)
+            for profile in profiles:
+                sku = str((profile.get("sku") or {}).get("name") or "")
+                if "AzureFrontDoor" not in sku:
+                    continue  # classic CDN profiles are not Front Door
+                if not config["_full"]:
+                    continue
+                for domain in await session.pages(
+                    f"{ARM}{profile.get('id')}/customDomains", ARM_SCOPE, {"api-version": CDN_API}
+                ):
+                    host = (domain.get("properties") or {}).get("hostName")
+                    if host:
+                        domains.append((str(host), str(domain.get("id") or ""), "global"))
+            # Classic Front Door: frontend endpoints.
+            classic = await _list_resources(session, sub, "Microsoft.Network/frontDoors", FRONT_DOOR_CLASSIC_API)
+            if config["_full"]:
+                for door in classic:
+                    for endpoint in (door.get("properties") or {}).get("frontendEndpoints") or []:
+                        host = (endpoint.get("properties") or {}).get("hostName")
+                        if host and not str(host).endswith(".azurefd.net"):
+                            domains.append((str(host), str(endpoint.get("id") or door.get("id") or ""), "global"))
+                for host, resource_id, region in domains:
+                    der = await self._served_certificate(host)
+                    if der:
+                        found.append(FoundCertificate(
+                            der=der, service="front-door", resource_id=resource_id, region=region, account=sub, name=host))
+        return found
+
+    async def _served_certificate(self, host: str) -> bytes | None:
+        if self._tls_fetch is None:
+            return None
+        try:
+            return await self._tls_fetch(host)
+        except Exception:  # an unreachable domain is not a failed service
+            logger.info("azure collector: front door domain unreachable", extra={"host": host})
+            return None
+
+    async def _key_vault(self, session: _Session, subscriptions: list[str], config: dict[str, Any]) -> list[FoundCertificate]:
+        found: list[FoundCertificate] = []
+        vaults: list[dict[str, Any]] = []
+        for sub in subscriptions:
+            items = await session.pages(
+                f"{ARM}/subscriptions/{sub}/resources", ARM_SCOPE,
+                {"api-version": RESOURCES_API, "$filter": "resourceType eq 'Microsoft.KeyVault/vaults'"})
+            vaults.extend({**v, "_sub": sub} for v in items)
+        if not config["_full"]:
+            vaults = vaults[:1]  # one data-plane read shows whether the vault lets us in
+        for vault in vaults:
+            name = str(vault.get("name") or "")
+            if not name:
+                continue
+            base = f"https://{name}.vault.azure.net"
+            listed = await session.pages(f"{base}/certificates", VAULT_SCOPE, {"api-version": VAULT_API})
+            if not config["_full"]:
+                continue
+            for item in listed:
+                cert_id = str(item.get("id") or "")
+                if not cert_id.startswith(f"{base}/certificates/"):
+                    continue
+                body = await session.get(cert_id, VAULT_SCOPE, {"api-version": VAULT_API})
+                der = _der_of(_b64(body.get("cer")))
+                if der:
+                    found.append(FoundCertificate(
+                        der=der, service="key-vault", resource_id=str(body.get("id") or cert_id),
+                        region=_region(vault), account=vault["_sub"], name=cert_id.rsplit("/", 1)[-1]))
+        return found
+
+    async def _entra_sso(self, session: _Session, subscriptions: list[str], config: dict[str, Any]) -> list[FoundCertificate]:
+        found: list[FoundCertificate] = []
+        if not config["_full"]:
+            await session.get(f"{GRAPH}/v1.0/servicePrincipals", GRAPH_SCOPE, {"$top": "1", "$select": "id"})
+            return found
+        apps = await session.pages(
+            f"{GRAPH}/v1.0/servicePrincipals", GRAPH_SCOPE,
+            {"$filter": "preferredSingleSignOnMode eq 'saml'", "$select": "id,displayName,keyCredentials"})
+        for app in apps:
+            credentials = app.get("keyCredentials") or []
+            if any(c.get("key") is None for c in credentials if c.get("usage") == "Verify"):
+                # Lists may leave the key out; the object itself carries it.
+                one = await session.get(f"{GRAPH}/v1.0/servicePrincipals/{quote(str(app.get('id')))}", GRAPH_SCOPE,
+                                        {"$select": "id,displayName,keyCredentials"})
+                credentials = one.get("keyCredentials") or []
+            for credential in credentials:
+                if credential.get("usage") != "Verify" or credential.get("type") != "AsymmetricX509Cert":
+                    continue  # "Sign" credentials hold the private key, which Graph never returns anyway
+                der = _der_of(_b64(credential.get("key")))
+                if der:
+                    found.append(FoundCertificate(
+                        der=der, service="entra-sso",
+                        resource_id=f"servicePrincipals/{app.get('id')}/keyCredentials/{credential.get('keyId')}",
+                        region=None, account=str(config["directoryId"]), name=str(app.get("displayName") or "") or None))
+        return found
+
+
+ARM_SERVICES = frozenset({"app-service", "app-gateway", "front-door", "key-vault"})
+
+
+def _region(resource: dict[str, Any]) -> str | None:
+    location = resource.get("location")
+    return str(location).replace(" ", "").lower() if location else None
+
+
+def _result_for(service: str, exc: Exception) -> ServiceResult:
+    if isinstance(exc, _Denied):
+        return ServiceResult(service, "denied", str(exc))
+    if isinstance(exc, CollectorAuthError):
+        return ServiceResult(service, "denied", str(exc))
+    return ServiceResult(service, "error", str(exc) or "couldn't read this service")
+
+
+def public_tls_fetch(allowed_ports: frozenset[int], timeout: float) -> TlsFetch:
+    """The Front Door reader's way to read a served certificate: the cloud
+    scanner's public-only handshake (never a private address)."""
+    from .url_check import fetch_public_certificate, parse_url, system_resolve, tls_handshake
+
+    async def fetch(host: str) -> bytes:
+        seen = await fetch_public_certificate(
+            parse_url(f"https://{host}"), resolve=system_resolve, connect=tls_handshake,
+            allowed_ports=allowed_ports, timeout=timeout)
+        return seen.der
+
+    return fetch
+
+
+__all__ = ["AzureCollector", "leaf_from_pkcs7", "public_tls_fetch"]
