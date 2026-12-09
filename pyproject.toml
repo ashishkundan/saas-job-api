@@ -14,6 +14,8 @@ dependencies = [
     # IANA time zones for calendar schedules ("daily at 02:00, Australia/Sydney"),
     # the same on every OS (Windows and slim images have no system tz database).
     "tzdata>=2024.1",
+    # Cloud collectors call the providers' REST APIs (azure_collector.py).
+    "httpx>=0.27",
 ]
 
 [project.optional-dependencies]
