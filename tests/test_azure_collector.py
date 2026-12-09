@@ -45,6 +45,10 @@ def make_cert(cn: str, *, ca: bool = False, issuer: tuple[x509.Name, Any] | None
     return cert, key
 
 
+def sha1(cert: x509.Certificate) -> str:
+    return hashlib.sha1(der(cert)).hexdigest().upper()
+
+
 def der(cert: x509.Certificate) -> bytes:
     return cert.public_bytes(serialization.Encoding.DER)
 
@@ -59,6 +63,9 @@ AGW, _ = make_cert("agw.example", issuer=(CA.subject, CA_KEY))
 AGW_KV, _ = make_cert("agw-kv.example", issuer=(CA.subject, CA_KEY))
 VAULT_CERT, _ = make_cert("api.example", issuer=(CA.subject, CA_KEY))
 FD, _ = make_cert("www.example", issuer=(CA.subject, CA_KEY))
+WEB_KV, _ = make_cert("kv-backed.example", issuer=(CA.subject, CA_KEY))
+SHOP, _ = make_cert("shop.example", issuer=(CA.subject, CA_KEY))
+OTHER, _ = make_cert("shop.example", issuer=(CA.subject, CA_KEY))  # what a wrong site serves
 SAML, _ = make_cert("Microsoft Azure Federated SSO Certificate")
 CHAIN_P7 = pkcs7.serialize_certificates([CA, AGW], serialization.Encoding.DER)
 
@@ -73,6 +80,7 @@ class FakeAzure:
         self.subscriptions: list[str] = [SUB]
         self.list_omits_saml_key = True
         self.group_reader_only = False  # Reader on resource groups, not on the subscription
+        self.web_without_cer_blob = False  # what Azure really returns: cerBlob empty
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)
@@ -115,6 +123,20 @@ class FakeAzure:
             if path == web_cert_id:
                 return httpx.Response(200, json={"id": web_cert_id, "name": "web-cert", "location": "Australia East",
                                                  "properties": {"cerBlob": b64(der(WEB))}})
+        if path == f"{base}/providers/Microsoft.Web/certificates" and self.web_without_cer_blob:
+            web = f"{base}/resourceGroups/rg/providers/Microsoft.Web/certificates"
+            return httpx.Response(200, json={"value": [
+                {"id": f"{web}/from-vault", "name": "from-vault", "location": "Australia East", "properties": {
+                    "cerBlob": None, "thumbprint": sha1(WEB_KV), "subjectName": "kv-backed.example",
+                    "keyVaultId": f"{base}/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/kv1",
+                    "keyVaultSecretName": "web-kv"}},
+                {"id": f"{web}/bound", "name": "bound", "location": "Australia East", "properties": {
+                    "cerBlob": None, "thumbprint": sha1(SHOP), "subjectName": "shop.example",
+                    "hostNames": ["*.shop.example", "shop.example"]}},
+                {"id": f"{web}/unreachable", "name": "unreachable", "location": "Australia East", "properties": {
+                    "cerBlob": None, "thumbprint": "AB" * 20, "subjectName": "internal.example",
+                    "hostNames": ["internal.example"]}},
+            ]})
         if path == f"{base}/providers/Microsoft.Web/certificates":
             return httpx.Response(200, json={"value": [
                 {"id": f"{base}/resourceGroups/rg/providers/Microsoft.Web/certificates/web-cert", "name": "web-cert",
@@ -153,6 +175,8 @@ class FakeAzure:
                                              "nextLink": None})
         if path == "/certificates/api":
             return httpx.Response(200, json={"id": "https://kv1.vault.azure.net/certificates/api/v1", "cer": b64(der(VAULT_CERT))})
+        if path == "/certificates/web-kv":
+            return httpx.Response(200, json={"id": "https://kv1.vault.azure.net/certificates/web-kv/v1", "cer": b64(der(WEB_KV))})
         if path == "/certificates/agw-kv":
             return httpx.Response(200, json={"id": "https://kv1.vault.azure.net/certificates/agw-kv/v1", "cer": b64(der(AGW_KV))})
         return httpx.Response(404)
@@ -179,9 +203,10 @@ def azure() -> FakeAzure:
 
 @pytest.fixture
 def collector(azure: FakeAzure) -> AzureCollector:
+    served = {"www.example": FD, "shop.example": SHOP, "internal.example": OTHER}
+
     async def tls_fetch(host: str) -> bytes:
-        assert host == "www.example"
-        return der(FD)
+        return der(served[host])
 
     return AzureCollector(transport=azure.transport(), tls_fetch=tls_fetch)
 
@@ -257,6 +282,31 @@ async def test_reader_on_resource_groups_only(collector: AzureCollector, azure: 
     ]
     web = next(c for c in result.certificates if c.service == "app-service")
     assert web.der == der(WEB) and web.name == "web-cert"
+
+
+async def test_app_service_without_public_part(collector: AzureCollector, azure: FakeAzure) -> None:
+    # Azure leaves cerBlob empty: a vault-backed certificate is read from its
+    # vault, a served one is fetched and kept only when the thumbprint
+    # matches, and the rest is counted in the message, not silently dropped.
+    azure.web_without_cer_blob = True
+    result = await collector.collect(config(["app-service"]), SECRET)
+
+    [service] = result.services
+    assert (service.status, service.count) == ("ok", 2)
+    assert service.message == "1 certificate found, but Azure doesn't share its public part and no public site serves it"
+    by_name = {c.name: c for c in result.certificates}
+    assert by_name["kv-backed.example"].der == der(WEB_KV)
+    assert by_name["shop.example"].der == der(SHOP)
+    paths = [r.url.path for r in azure.requests]
+    assert "/secrets/web-kv" not in paths and "/certificates/web-kv" in paths
+
+
+async def test_app_service_test_mode_fetches_nothing_extra(collector: AzureCollector, azure: FakeAzure) -> None:
+    azure.web_without_cer_blob = True
+    [service] = await collector.test(config(["app-service"]), SECRET)
+
+    assert (service.status, service.message) == ("ok", None)
+    assert not any(r.url.host == "kv1.vault.azure.net" for r in azure.requests)
 
 
 async def test_missing_secret_is_refused(collector: AzureCollector) -> None:

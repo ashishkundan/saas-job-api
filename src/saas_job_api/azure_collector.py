@@ -3,7 +3,12 @@
 Reads the certificates a customer's Azure directory holds, with the app
 registration (client ID + secret) the customer gave read-only access:
 
-  app-service  Microsoft.Web/certificates: the public certificate (cerBlob)
+  app-service  Microsoft.Web/certificates. Azure usually leaves the public
+               part (cerBlob) empty, so: a Key Vault-backed certificate is
+               read from its vault (certificates API); otherwise one of its
+               names is fetched over TLS and kept only if the thumbprint
+               matches; a certificate neither way reaches is counted in the
+               service's message instead of being silently skipped
   app-gateway  Application Gateway SSL certificates (publicCertData, PKCS#7),
                or the Key Vault certificate a listener points at
   front-door   Front Door custom domains (Standard/Premium and classic): the
@@ -24,6 +29,7 @@ Every HTTP call goes through one httpx client, so tests pass a mock transport.
 from __future__ import annotations
 
 import base64
+import hashlib
 import logging
 import re
 from collections.abc import Awaitable, Callable
@@ -320,8 +326,9 @@ class AzureCollector(CloudCollector):
                         result.services.append(ServiceResult(
                             service, "denied", "the app can't read any subscription: give it Reader on the subscriptions"))
                         continue
+                notes: list[str] = []  # what the reader saw but couldn't add
                 try:
-                    found = await reader(session, subscriptions, {**config, "_full": full})
+                    found = await reader(session, subscriptions, {**config, "_full": full, "_notes": notes})
                 except (_Denied, _Failed, CollectorAuthError) as exc:
                     result.services.append(_result_for(service, exc))
                     continue
@@ -329,7 +336,7 @@ class AzureCollector(CloudCollector):
                     logger.exception("azure collector: service failed", extra={"service": service})
                     result.services.append(ServiceResult(service, "error", f"couldn't read this service ({type(exc).__name__})"))
                     continue
-                result.services.append(ServiceResult(service, "ok", count=len(found)))
+                result.services.append(ServiceResult(service, "ok", "; ".join(notes) or None, count=len(found)))
                 if full:
                     result.certificates.extend(found)
             return result
@@ -356,15 +363,46 @@ class AzureCollector(CloudCollector):
 
     async def _app_service(self, session: _Session, subscriptions: list[str], config: dict[str, Any]) -> list[FoundCertificate]:
         found: list[FoundCertificate] = []
+        unreadable = 0
         for sub in subscriptions if config["_full"] else subscriptions[:1]:
             items = await _list_resources(session, sub, "Microsoft.Web/certificates", WEB_API)
             for item in items:
-                der = _der_of(_b64((item.get("properties") or {}).get("cerBlob")))
+                props = item.get("properties") or {}
+                der = _der_of(_b64(props.get("cerBlob")))
+                if der is None and config["_full"]:
+                    der = await self._app_service_certificate(session, props)
                 if der:
                     found.append(FoundCertificate(
                         der=der, service="app-service", resource_id=str(item.get("id") or ""),
-                        region=_region(item), account=sub, name=str(item.get("name") or "") or None))
+                        region=_region(item), account=sub,
+                        name=str(props.get("friendlyName") or props.get("subjectName") or item.get("name") or "") or None))
+                elif config["_full"]:
+                    unreadable += 1
+        if unreadable:
+            config["_notes"].append(
+                f"{unreadable} certificate{'s' if unreadable != 1 else ''} found, but Azure doesn't share "
+                f"{'their' if unreadable != 1 else 'its'} public part and no public site serves "
+                f"{'them' if unreadable != 1 else 'it'}")
         return found
+
+    async def _app_service_certificate(self, session: _Session, props: dict[str, Any]) -> bytes | None:
+        """An App Service certificate's public part when ARM leaves cerBlob empty."""
+        vault_id, secret_name = str(props.get("keyVaultId") or ""), str(props.get("keyVaultSecretName") or "")
+        vault_name = vault_id.rstrip("/").rsplit("/", 1)[-1] if "/providers/microsoft.keyvault/vaults/" in vault_id.lower() else ""
+        if vault_name and secret_name:
+            der = await self._vault_certificate(
+                session, f"https://{vault_name}.vault.azure.net/secrets/{quote(secret_name, safe='')}")
+            if der:
+                return der
+        thumbprint = str(props.get("thumbprint") or "").upper()
+        if not thumbprint:
+            return None
+        names = [str(h) for h in (props.get("hostNames") or []) if h and not str(h).startswith("*")]
+        for host in names[:3]:  # the names on the certificate; one that serves it is enough
+            der = await self._served_certificate(host)
+            if der and hashlib.sha1(der).hexdigest().upper() == thumbprint:  # noqa: S324 - Azure's thumbprint is SHA-1
+                return der
+        return None
 
     async def _app_gateway(self, session: _Session, subscriptions: list[str], config: dict[str, Any]) -> list[FoundCertificate]:
         found: list[FoundCertificate] = []
@@ -432,7 +470,7 @@ class AzureCollector(CloudCollector):
         try:
             return await self._tls_fetch(host)
         except Exception:  # an unreachable domain is not a failed service
-            logger.info("azure collector: front door domain unreachable", extra={"host": host})
+            logger.info("azure collector: served certificate unreachable", extra={"host": host})
             return None
 
     async def _key_vault(self, session: _Session, subscriptions: list[str], config: dict[str, Any]) -> list[FoundCertificate]:
