@@ -177,3 +177,46 @@ async def test_probe_results_are_not_certificates(app, client, viewer, clock) ->
     summary = (await client.get(f"{URL}/summary", headers=viewer)).json()
     assert (summary["certificates"], summary["expired"], summary["expiringIn30Days"]) == (1, 0, 0)
     assert (summary["targetsScanned"], summary["targetsTotal"]) == (1, 1)
+
+
+async def test_renewal_tracked_per_place(app, client, viewer, clock, second_target) -> None:
+    """Renewed on target 1 only (the Advanced report's rules): the expiring old
+    certificate is "partly" renewed, still the only one on target 2."""
+    now = clock.now()
+    old = cert("old-shop", 10, now, "CN=shop.example.test, O=Example")
+    new = cert("new-shop", 375, now, "commonName=Shop.Example.Test")
+    await scan(app, TEST_TARGET_ID, [new], now - timedelta(hours=2))
+    await scan(app, second_target, [old], now - timedelta(hours=1))
+
+    by_fp = {i["fingerprint"]: i for i in (await client.get(URL, headers=viewer)).json()}
+    renewal = by_fp["old-shop"]["renewal"]
+    assert renewal["state"] == "partly" and renewal["renewedBy"] == "new-shop"
+    assert (renewal["oldOnlyPlaces"], renewal["bothPlaces"]) == (1, 0)
+    assert by_fp["new-shop"]["renewal"] is None  # valid ones aren't tracked
+
+    # The old certificate's alert carries it, and stays open.
+    alerts = (await client.get(f"/admin/v1/tenants/{TEST_TENANT_ID}/alerts", headers=viewer)).json()["alerts"]
+    shop = next(a for a in alerts if a["alertId"] == "cert:old-shop")
+    assert shop["certificate"]["renewal"]["state"] == "partly"
+
+    # Target 2 gets the new one but keeps the old copy too: "left-behind".
+    await scan(app, second_target, [old, new], now - timedelta(minutes=30))
+    renewal = {i["fingerprint"]: i for i in (await client.get(URL, headers=viewer)).json()}["old-shop"]["renewal"]
+    assert renewal["state"] == "left-behind" and (renewal["oldOnlyPlaces"], renewal["bothPlaces"]) == (0, 1)
+
+    # Old copy removed: the old certificate (and its alert) is gone.
+    await scan(app, second_target, [new], now)
+    by_fp = {i["fingerprint"]: i for i in (await client.get(URL, headers=viewer)).json()}
+    assert set(by_fp) == {"new-shop"}
+
+
+async def test_not_a_renewal(app, client, viewer, clock, second_target) -> None:
+    now = clock.now()
+    a = cert("a", 10, now, "CN=a.example.test")
+    other_name = cert("b", 375, now, "CN=b.example.test")
+    expires_sooner = cert("c", 5, now, "CN=a.example.test")
+    await scan(app, TEST_TARGET_ID, [a, other_name], now - timedelta(hours=2))
+    await scan(app, second_target, [expires_sooner], now - timedelta(hours=1))
+    items = {i["fingerprint"]: i for i in (await client.get(URL, headers=viewer)).json()}
+    assert items["a"]["renewal"] is None and items["b"]["renewal"] is None
+    assert items["c"]["renewal"]["renewedBy"] == "a"  # a expires later than c, so it renews c

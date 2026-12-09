@@ -12,6 +12,8 @@ Status: "expired" (valid_to has passed), "expiring" (within 30 days),
 
 from __future__ import annotations
 
+import re
+
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -23,7 +25,15 @@ from ..inventory_store_base import InventoryStoreBase
 from ..jwt_tokens import TokenClaims
 from ..manual_cert_store import ManualCertificateStoreBase
 from ..manual_certs import ManualCertificate
-from ..models.certificates import CertificateItem, CertificateLocation, CertificateStatus, CertificateSummary, CloudLocation, ManualInfo
+from ..models.certificates import (
+    CertificateItem,
+    CertificateLocation,
+    CertificateStatus,
+    CertificateSummary,
+    CloudLocation,
+    ManualInfo,
+    RenewalInfo,
+)
 from ..target_store_base import TargetStoreBase
 from ..tenancy import Target
 from ..tenant_store_base import TenantStoreBase
@@ -166,8 +176,49 @@ def build_inventory(
                 manual=manual_info,
             )
         )
+    _track_renewals(items)
     items.sort(key=lambda i: (i.valid_to, i.subject))
     return items
+
+
+_CN = re.compile(r"(?:^|[,/]\s*)(?:CN|commonName)\s*=\s*([^,/]+)", re.IGNORECASE)
+
+
+def _match_name(subject: str) -> str:
+    """The name certificates are matched by: common name (else the whole subject), lower case."""
+    found = _CN.search(subject)
+    return ((found.group(1) if found else subject).strip() or subject).strip().lower()
+
+
+def _track_renewals(items: list[CertificateItem]) -> None:
+    """Renewal tracking per place, by the Advanced report's rules: for each
+    expired or expiring certificate, a newer one with the same name (not
+    expired, expiring later) counts as its renewal; the old certificate's
+    places are split into those with only the old one and those with both."""
+    by_name: dict[str, list[CertificateItem]] = {}
+    for item in items:
+        name = _match_name(item.subject)
+        if name:
+            by_name.setdefault(name, []).append(item)
+    for old in items:
+        if old.status == "valid":
+            continue
+        newer = [
+            n for n in by_name.get(_match_name(old.subject), [])
+            if n.fingerprint != old.fingerprint and n.status != "expired" and n.valid_to > old.valid_to
+        ]
+        if not newer:
+            continue
+        newer_places = {loc.target_id or "" for n in newer for loc in n.locations}
+        old_places = [loc.target_id or "" for loc in old.locations]
+        both = sum(1 for p in old_places if p in newer_places)
+        # Prefer a renewal seen in the same place, then the latest expiry.
+        replacement = max(newer, key=lambda n: (any((loc.target_id or "") in old_places for loc in n.locations), n.valid_to))
+        old.renewal = RenewalInfo(
+            state="partly" if len(old_places) - both > 0 else "left-behind",
+            renewedBy=replacement.fingerprint, renewedValidTo=replacement.valid_to,
+            oldOnlyPlaces=len(old_places) - both, bothPlaces=both,
+        )
 
 
 async def _inventory(
