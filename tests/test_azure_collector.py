@@ -72,6 +72,7 @@ class FakeAzure:
         self.denied_hosts: set[str] = set()
         self.subscriptions: list[str] = [SUB]
         self.list_omits_saml_key = True
+        self.group_reader_only = False  # Reader on resource groups, not on the subscription
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)
@@ -103,6 +104,17 @@ class FakeAzure:
         if path == "/subscriptions":
             return httpx.Response(200, json={"value": [{"subscriptionId": s, "state": "Enabled"} for s in self.subscriptions]})
         base = f"/subscriptions/{SUB}"
+        web_cert_id = f"{base}/resourceGroups/rg/providers/Microsoft.Web/certificates/web-cert"
+        if self.group_reader_only:
+            if path.startswith(f"{base}/providers/"):
+                return httpx.Response(403, json={"error": {"code": "AuthorizationFailed"}})
+            if path == f"{base}/resources" and "Microsoft.Web/certificates" in request.url.params["$filter"]:
+                return httpx.Response(200, json={"value": [{"id": web_cert_id, "name": "web-cert"}]})
+            if path == f"{base}/resources" and "Microsoft.KeyVault/vaults" not in request.url.params["$filter"]:
+                return httpx.Response(200, json={"value": []})
+            if path == web_cert_id:
+                return httpx.Response(200, json={"id": web_cert_id, "name": "web-cert", "location": "Australia East",
+                                                 "properties": {"cerBlob": b64(der(WEB))}})
         if path == f"{base}/providers/Microsoft.Web/certificates":
             return httpx.Response(200, json={"value": [
                 {"id": f"{base}/resourceGroups/rg/providers/Microsoft.Web/certificates/web-cert", "name": "web-cert",
@@ -232,6 +244,19 @@ async def test_unknown_directory(collector: AzureCollector, azure: FakeAzure) ->
     azure.refuse_sign_in = "invalid_request"
     with pytest.raises(CollectorAuthError, match="directory"):
         await collector.collect(config(), SECRET)
+
+
+async def test_reader_on_resource_groups_only(collector: AzureCollector, azure: FakeAzure) -> None:
+    # Azure refuses subscription-wide lists; the reader falls back to what
+    # the general resource list shows and reads each resource on its own.
+    azure.group_reader_only = True
+    result = await collector.collect(config(), SECRET)
+
+    assert [(s.service, s.status, s.count) for s in result.services] == [
+        ("app-service", "ok", 1), ("app-gateway", "ok", 0), ("front-door", "ok", 0), ("key-vault", "ok", 1), ("entra-sso", "ok", 1),
+    ]
+    web = next(c for c in result.certificates if c.service == "app-service")
+    assert web.der == der(WEB) and web.name == "web-cert"
 
 
 async def test_missing_secret_is_refused(collector: AzureCollector) -> None:

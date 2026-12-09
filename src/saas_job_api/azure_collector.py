@@ -247,6 +247,25 @@ def _vault_certificate_url(key_vault_id: str) -> str | None:
 ServiceReader = Callable[["_Session", list[str], dict[str, Any]], Awaitable[list[FoundCertificate]]]
 
 
+async def _list_resources(session: _Session, sub: str, resource_type: str, api_version: str) -> list[dict[str, Any]]:
+    """Every resource of one type the app can read in a subscription.
+
+    The subscription-wide list needs Reader on the whole subscription. When
+    the customer gave Reader on some resource groups only, Azure refuses that
+    list; the general resource list still shows what the app may read, and
+    each of those is then read on its own.
+    """
+    try:
+        return await session.pages(
+            f"{ARM}/subscriptions/{sub}/providers/{resource_type}", ARM_SCOPE, {"api-version": api_version})
+    except _Denied:
+        listed = await session.pages(
+            f"{ARM}/subscriptions/{sub}/resources", ARM_SCOPE,
+            {"api-version": RESOURCES_API, "$filter": f"resourceType eq '{resource_type}'"})
+        return [await session.get(f"{ARM}{item['id']}", ARM_SCOPE, {"api-version": api_version})
+                for item in listed if item.get("id")]
+
+
 class AzureCollector(CloudCollector):
     provider = "azure"
 
@@ -338,8 +357,7 @@ class AzureCollector(CloudCollector):
     async def _app_service(self, session: _Session, subscriptions: list[str], config: dict[str, Any]) -> list[FoundCertificate]:
         found: list[FoundCertificate] = []
         for sub in subscriptions if config["_full"] else subscriptions[:1]:
-            items = await session.pages(
-                f"{ARM}/subscriptions/{sub}/providers/Microsoft.Web/certificates", ARM_SCOPE, {"api-version": WEB_API})
+            items = await _list_resources(session, sub, "Microsoft.Web/certificates", WEB_API)
             for item in items:
                 der = _der_of(_b64((item.get("properties") or {}).get("cerBlob")))
                 if der:
@@ -351,9 +369,7 @@ class AzureCollector(CloudCollector):
     async def _app_gateway(self, session: _Session, subscriptions: list[str], config: dict[str, Any]) -> list[FoundCertificate]:
         found: list[FoundCertificate] = []
         for sub in subscriptions if config["_full"] else subscriptions[:1]:
-            gateways = await session.pages(
-                f"{ARM}/subscriptions/{sub}/providers/Microsoft.Network/applicationGateways", ARM_SCOPE,
-                {"api-version": NETWORK_API})
+            gateways = await _list_resources(session, sub, "Microsoft.Network/applicationGateways", NETWORK_API)
             for gateway in gateways:
                 for cert in (gateway.get("properties") or {}).get("sslCertificates") or []:
                     props = cert.get("properties") or {}
@@ -381,8 +397,7 @@ class AzureCollector(CloudCollector):
         found: list[FoundCertificate] = []
         for sub in subscriptions if config["_full"] else subscriptions[:1]:
             # Front Door Standard/Premium: profiles -> custom domains.
-            profiles = await session.pages(
-                f"{ARM}/subscriptions/{sub}/providers/Microsoft.Cdn/profiles", ARM_SCOPE, {"api-version": CDN_API})
+            profiles = await _list_resources(session, sub, "Microsoft.Cdn/profiles", CDN_API)
             domains: list[tuple[str, str, str | None]] = []  # (host, resource id, region)
             for profile in profiles:
                 sku = str((profile.get("sku") or {}).get("name") or "")
@@ -397,9 +412,7 @@ class AzureCollector(CloudCollector):
                     if host:
                         domains.append((str(host), str(domain.get("id") or ""), "global"))
             # Classic Front Door: frontend endpoints.
-            classic = await session.pages(
-                f"{ARM}/subscriptions/{sub}/providers/Microsoft.Network/frontDoors", ARM_SCOPE,
-                {"api-version": FRONT_DOOR_CLASSIC_API})
+            classic = await _list_resources(session, sub, "Microsoft.Network/frontDoors", FRONT_DOOR_CLASSIC_API)
             if config["_full"]:
                 for door in classic:
                     for endpoint in (door.get("properties") or {}).get("frontendEndpoints") or []:
