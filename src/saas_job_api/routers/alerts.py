@@ -163,6 +163,7 @@ async def tenant_alerts(
                 certificate=AlertCertificate(
                     fingerprint=item.fingerprint, subject=item.subject, issuer=item.issuer,
                     validTo=item.valid_to, daysLeft=item.days_left, locations=item.locations,
+                    renewal=item.renewal,
                 ),
             )
         )

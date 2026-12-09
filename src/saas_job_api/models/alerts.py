@@ -12,7 +12,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .certificates import CertificateLocation
+from .certificates import CertificateLocation, RenewalInfo
 
 AlertKind = Literal["certificate_expired", "certificate_expiring", "scan_failed"]
 # critical: expired; high: expiring within 7 days, or a target's latest scan
@@ -29,6 +29,8 @@ class AlertCertificate(BaseModel):
     valid_to: datetime = Field(alias="validTo")
     days_left: int = Field(alias="daysLeft")
     locations: list[CertificateLocation]
+    # Renewed already: the alert stays open while the old one is still found.
+    renewal: RenewalInfo | None = None
 
 
 class AlertScan(BaseModel):

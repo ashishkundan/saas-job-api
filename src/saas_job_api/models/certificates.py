@@ -52,6 +52,23 @@ class ManualInfo(BaseModel):
     created_at: datetime = Field(alias="createdAt")
 
 
+class RenewalInfo(BaseModel):
+    """An expired or expiring certificate that has been renewed: a newer one
+    with the same common name (not expired, lasting longer) is in use. Same
+    rules as the portal's Advanced report (lib/reports/renewals.ts)."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    # "partly": some places still have only the old certificate;
+    # "left-behind": the new one is everywhere, an old copy is still found too.
+    state: Literal["partly", "left-behind"]
+    renewed_by: str = Field(alias="renewedBy")  # the newer certificate's fingerprint
+    renewed_valid_to: datetime = Field(alias="renewedValidTo")
+    # The old certificate's places without the new one, and with both.
+    old_only_places: int = Field(alias="oldOnlyPlaces")
+    both_places: int = Field(alias="bothPlaces")
+
+
 class CertificateItem(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -69,6 +86,9 @@ class CertificateItem(BaseModel):
     # Set when the certificate was added by hand (also when a scan found it too).
     # One entered by hand has no fingerprint: "manual:<certificateId>" stands in.
     manual: ManualInfo | None = None
+    # Renewal tracking per place (expired or expiring ones only): set when a
+    # newer certificate with the same name is in use.
+    renewal: RenewalInfo | None = None
 
 
 class CertificateSummary(BaseModel):
