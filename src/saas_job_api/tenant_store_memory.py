@@ -38,6 +38,14 @@ class MemoryTenantStore(TenantStoreBase):
             tenant.name = name
             return tenant
 
+    async def set_sources(self, tenant_id: str, sources: tuple[str, ...]) -> Tenant:
+        async with self._lock:
+            tenant = self._tenants.get(tenant_id)
+            if tenant is None:
+                raise NotFoundError(f"tenant not found: {tenant_id}")
+            tenant.sources = tuple(sources)
+            return tenant
+
     async def set_plan(self, tenant_id: str, plan: str) -> Tenant:
         async with self._lock:
             tenant = self._tenants.get(tenant_id)

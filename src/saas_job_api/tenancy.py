@@ -37,6 +37,28 @@ class Tenant:
     is_active: bool = True
     # Subscription plan (plans.py): "trial", "standard" or "enterprise".
     plan: str = "trial"
+    # Where the customer's certificates are (CUSTOMER_SOURCES), which decides
+    # the onboarding steps: e.g. ("azure",) needs no gateway. None = not chosen.
+    sources: tuple[str, ...] | None = None
+
+
+# What a customer can scan, in the order the portal lists them:
+# websites = public websites checked from the CertVision360 cloud;
+# internal = servers and websites inside the customer's network (a gateway);
+# azure/aws/gcp = a cloud connector to that provider.
+CUSTOMER_SOURCES: tuple[str, ...] = ("websites", "internal", "azure", "aws", "gcp")
+
+
+def normalize_sources(sources) -> tuple[str, ...]:
+    """The chosen sources in CUSTOMER_SOURCES order, without repeats.
+    Raises ValueError for an empty list or an unknown source."""
+    chosen = set(sources)
+    unknown = sorted(chosen - set(CUSTOMER_SOURCES))
+    if unknown:
+        raise ValueError(f"unknown source(s): {', '.join(unknown)}; choose from {', '.join(CUSTOMER_SOURCES)}")
+    if not chosen:
+        raise ValueError("choose at least one source")
+    return tuple(s for s in CUSTOMER_SOURCES if s in chosen)
 
 
 @dataclass(slots=True)
