@@ -59,6 +59,15 @@ class PostgresTenantStore(TenantStoreBase):
             raise NotFoundError(f"tenant not found: {tenant_id}")
         return self._row_to_tenant(row)
 
+    async def set_wanted(self, tenant_id: str, wanted: tuple[str, ...]) -> Tenant:
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "UPDATE tenants SET wanted = $2 WHERE tenant_id = $1 RETURNING *", tenant_id, _sources_to_db(wanted)
+            )
+        if row is None:
+            raise NotFoundError(f"tenant not found: {tenant_id}")
+        return self._row_to_tenant(row)
+
     async def set_plan(self, tenant_id: str, plan: str) -> Tenant:
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow("UPDATE tenants SET plan = $2 WHERE tenant_id = $1 RETURNING *", tenant_id, plan)
@@ -81,6 +90,7 @@ class PostgresTenantStore(TenantStoreBase):
             is_active=row["is_active"],
             plan=row["plan"],
             sources=_sources_from_db(row.get("sources")),
+            wanted=_sources_from_db(row.get("wanted")) or (),
         )
 
 

@@ -66,6 +66,16 @@ class TenantResponse(BaseModel):
     is_active: bool = Field(alias="isActive")
     # Where the customer's certificates are, e.g. ["azure"]; null = not chosen yet.
     sources: list[str] | None = None
+    # Coming-soon features the customer said they need, e.g. ["azure-onprem"].
+    wanted: list[str] = Field(default_factory=list)
+
+
+class TenantWantedRequest(BaseModel):
+    """PUT /admin/v1/tenants/{id}/wanted: the customer's admin or a platform admin."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    wanted: list[str]
 
 
 class TenantSourcesRequest(BaseModel):

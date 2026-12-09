@@ -40,6 +40,9 @@ class Tenant:
     # Where the customer's certificates are (CUSTOMER_SOURCES), which decides
     # the onboarding steps: e.g. ("azure",) needs no gateway. None = not chosen.
     sources: tuple[str, ...] | None = None
+    # Coming-soon features the customer said they need (COMING_SOON), to
+    # count demand, e.g. ("azure-onprem",). Empty = none asked for.
+    wanted: tuple[str, ...] = ()
 
 
 # What a customer can scan, in the order the portal lists them:
@@ -47,6 +50,21 @@ class Tenant:
 # internal = servers and websites inside the customer's network (a gateway);
 # azure/aws/gcp = a cloud connector to that provider.
 CUSTOMER_SOURCES: tuple[str, ...] = ("websites", "internal", "azure", "aws", "gcp")
+
+
+# Coming-soon features a customer can tell us they need: azure-onprem =
+# on-premises Azure (Azure Stack Hub / Azure Local), read through a gateway.
+COMING_SOON: tuple[str, ...] = ("azure-onprem",)
+
+
+def normalize_wanted(wanted) -> tuple[str, ...]:
+    """The asked-for features in COMING_SOON order, without repeats (empty is
+    fine: nothing asked for). Raises ValueError for an unknown one."""
+    chosen = set(wanted)
+    unknown = sorted(chosen - set(COMING_SOON))
+    if unknown:
+        raise ValueError(f"unknown feature(s): {', '.join(unknown)}; choose from {', '.join(COMING_SOON)}")
+    return tuple(w for w in COMING_SOON if w in chosen)
 
 
 def normalize_sources(sources) -> tuple[str, ...]:

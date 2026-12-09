@@ -13,8 +13,8 @@ from ..auth import require_any_role, require_role, require_tenant_access, authen
 from ..errors import BadRequestError, ConflictError, NotFoundError
 from ..identity import AdminRole
 from ..jwt_tokens import TokenClaims
-from ..models.tenancy import TenantCreateRequest, TenantResponse, TenantSourcesRequest, TenantUpdateRequest
-from ..tenancy import Tenant, new_tenant_id, normalize_sources
+from ..models.tenancy import TenantCreateRequest, TenantResponse, TenantSourcesRequest, TenantUpdateRequest, TenantWantedRequest
+from ..tenancy import Tenant, new_tenant_id, normalize_sources, normalize_wanted
 from ..tenant_store_base import TenantStoreBase
 from ..time_provider import Clock
 
@@ -37,6 +37,7 @@ def _to_response(tenant: Tenant) -> TenantResponse:
     return TenantResponse(
         tenantId=tenant.tenant_id, name=tenant.name, createdAt=tenant.created_at, isActive=tenant.is_active,
         sources=list(tenant.sources) if tenant.sources else None,
+        wanted=list(tenant.wanted),
     )
 
 
@@ -137,6 +138,37 @@ async def set_tenant_sources(
         audit_store, event_type="TENANT_SOURCES_UPDATED", actor=claims.subject,
         tenant_id=tenant_id, resource_type="tenant", resource_id=tenant_id, now=clock.now(),
         detail={"oldSources": old_sources, "newSources": list(sources)},
+    )
+    return _to_response(tenant)
+
+
+@router.put("/{tenant_id}/wanted", response_model=TenantResponse)
+async def set_tenant_wanted(
+    tenant_id: str,
+    body: TenantWantedRequest,
+    store: TenantStoreBase = Depends(get_tenant_store),
+    audit_store: AuditLogStoreBase = Depends(get_audit_store),
+    clock: Clock = Depends(get_clock),
+    claims: TokenClaims = Depends(require_any_role(AdminRole.PLATFORM_ADMIN, AdminRole.TENANT_ADMIN)),
+) -> TenantResponse:
+    """Coming-soon features the customer needs (e.g. ["azure-onprem"]), from
+    the "Tell us you need this" tick, so demand can be counted."""
+    require_tenant_access(claims, tenant_id)
+    try:
+        wanted = normalize_wanted(body.wanted)
+    except ValueError as exc:
+        raise BadRequestError(str(exc)) from exc
+    before = await store.get(tenant_id)
+    if before is None:
+        raise NotFoundError(f"tenant not found: {tenant_id}")
+    old_wanted = list(before.wanted)
+    if tuple(old_wanted) == wanted:
+        return _to_response(before)
+    tenant = await store.set_wanted(tenant_id, wanted)
+    await record_audit_event(
+        audit_store, event_type="TENANT_WANTED_UPDATED", actor=claims.subject,
+        tenant_id=tenant_id, resource_type="tenant", resource_id=tenant_id, now=clock.now(),
+        detail={"oldWanted": old_wanted, "newWanted": list(wanted)},
     )
     return _to_response(tenant)
 
