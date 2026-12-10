@@ -24,6 +24,11 @@ registration (client ID + secret) the customer gave read-only access:
                encryption certificates, and app registrations' certificates
                and client secrets (name and end date; Graph never returns a
                secret's value)
+  apim         API Management: custom domain certificates, CA certificates
+               and backend client certificates. Public part from Key Vault
+               or the served site when there is one; otherwise the subject,
+               thumbprint and expiry ARM gives (no public part). Azure's own
+               *.azure-api.net certificates are Microsoft's and skipped
 
 Only read calls are made. Private keys and secret values are never
 requested: Key Vault certificates are read through the certificates API,
@@ -73,6 +78,7 @@ WEB_API = "2023-12-01"
 NETWORK_API = "2023-09-01"
 CDN_API = "2024-02-01"
 FRONT_DOOR_CLASSIC_API = "2021-06-01"
+APIM_API = "2022-08-01"
 VAULT_API = "7.4"
 
 HTTP_TIMEOUT = 30.0
@@ -360,6 +366,7 @@ class AzureCollector(CloudCollector):
             "front-door": self._front_door,
             "key-vault": self._key_vault,
             "entra-sso": self._entra_sso,
+            "apim": self._apim,
         }
 
     async def _subscriptions(self, session: _Session, config: dict[str, Any]) -> list[str]:
@@ -474,6 +481,58 @@ class AzureCollector(CloudCollector):
                     if der:
                         found.append(FoundCertificate(
                             der=der, service="front-door", resource_id=resource_id, region=region, account=sub, name=host))
+        return found
+
+    async def _apim(self, session: _Session, subscriptions: list[str], config: dict[str, Any]) -> list[FoundCertificate]:
+        found: list[FoundCertificate] = []
+        unreadable = 0
+        for sub in subscriptions if config["_full"] else subscriptions[:1]:
+            services = await _list_resources(session, sub, "Microsoft.ApiManagement/service", APIM_API)
+            if not config["_full"]:
+                continue  # a test: the list shows the app can read API Management
+            for service in services:
+                service_id, props = str(service.get("id") or ""), service.get("properties") or {}
+                region, label = _region(service), str(service.get("name") or "")
+
+                def add(der: bytes | None, info: dict[str, Any], resource_id: str, name: str) -> None:
+                    nonlocal unreadable
+                    if der:
+                        found.append(FoundCertificate(der, "apim", resource_id, region=region, account=sub, name=name))
+                        return
+                    valid_to = _iso_time(info.get("expiry") or info.get("expirationDate"))
+                    if not info.get("thumbprint") or valid_to is None:
+                        unreadable += 1
+                        return
+                    found.append(FoundCertificate(
+                        None, "apim", resource_id, region=region, account=sub, name=name,
+                        subject=str(info.get("subject") or "") or None, thumbprint=str(info["thumbprint"]), valid_to=valid_to))
+
+                # Custom domains (gateway, developer portal, management...).
+                for host in props.get("hostnameConfigurations") or []:
+                    hostname = str(host.get("hostName") or "")
+                    if not hostname or host.get("certificateSource") == "BuiltIn" or hostname.lower().endswith(".azure-api.net"):
+                        continue  # Azure's own domain and certificate
+                    info = host.get("certificate") or {}
+                    der = await self._vault_certificate(session, str(host["keyVaultId"])) if host.get("keyVaultId") else None
+                    if der is None and info.get("thumbprint") and not hostname.startswith("*"):
+                        served = await self._served_certificate(hostname)
+                        if served and hashlib.sha1(served).hexdigest().upper() == str(info["thumbprint"]).upper():  # noqa: S324 - Azure's thumbprint is SHA-1
+                            der = served
+                    add(der, info, f"{service_id}/hostnameConfigurations/{hostname}", f"{label} ({hostname})")
+                # CA certificates the gateway trusts (ARM gives no public part).
+                for ca in props.get("certificates") or []:
+                    info = ca.get("certificate") or {}
+                    add(None, info, f"{service_id}/caCertificates/{info.get('thumbprint') or ''}",
+                        f"{label} CA certificate ({ca.get('storeName') or 'Root'})")
+                # Client certificates for calling backends.
+                for cert in await session.pages(f"{ARM}{service_id}/certificates", ARM_SCOPE, {"api-version": APIM_API}):
+                    cprops = cert.get("properties") or {}
+                    secret_id = str((cprops.get("keyVault") or {}).get("secretIdentifier") or "")
+                    der = await self._vault_certificate(session, secret_id) if secret_id else None
+                    add(der, cprops, str(cert.get("id") or ""), f"{label} backend certificate {cert.get('name') or ''}".strip())
+        if unreadable:
+            config["_notes"].append(
+                f"{unreadable} certificate{'s' if unreadable != 1 else ''} without a thumbprint or expiry date (not listed)")
         return found
 
     async def _served_certificate(self, host: str) -> bytes | None:
@@ -593,7 +652,7 @@ class AzureCollector(CloudCollector):
         return found
 
 
-ARM_SERVICES = frozenset({"app-service", "app-gateway", "front-door", "key-vault"})
+ARM_SERVICES = frozenset({"app-service", "app-gateway", "front-door", "key-vault", "apim"})
 
 
 def _key_credentials(
@@ -623,11 +682,13 @@ def _epoch(value: Any) -> datetime | None:
 
 
 def _iso_time(value: Any) -> datetime | None:
-    """Graph times: "2027-03-04T10:00:00Z"."""
+    """Graph and ARM times: "2027-03-04T10:00:00Z", "...T10:00:00.0000000+00:00"."""
     if not value:
         return None
     try:
-        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        # ARM may write 7 fraction digits ("...59.0000000Z"); Python takes 6.
+        text = re.sub(r"(\.\d{6})\d+", r"\1", str(value).replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(text)
     except ValueError:
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)

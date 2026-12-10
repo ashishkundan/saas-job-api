@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -103,6 +104,22 @@ def certificate_record(der: bytes, fingerprint: str) -> dict[str, Any]:
         "validFrom": cert.not_valid_before_utc,
         "validTo": cert.not_valid_after_utc,
         "fingerprint": fingerprint,
+    }
+
+
+def described_record(found: FoundCertificate, now: datetime) -> dict[str, Any]:
+    """A certificate the provider only describes (no public part): subject,
+    SHA-1 thumbprint and expiry. The thumbprint is its fingerprint."""
+    thumbprint = re.sub(r"[^0-9a-f]", "", (found.thumbprint or "").lower())
+    if len(thumbprint) != 40 or found.valid_to is None:
+        raise ValueError("not enough to describe the certificate")
+    return {
+        "subject": found.subject or "",
+        "issuer": "",
+        "serialNumber": "",
+        "validFrom": min(now, found.valid_to),  # not given; never after the expiry
+        "validTo": found.valid_to,
+        "fingerprint": thumbprint,
     }
 
 
@@ -309,15 +326,17 @@ class CloudScanner:
         seen: set[tuple[str, str]] = set()
         skipped = 0
         for found in result.certificates:
-            fingerprint = hashlib.sha256(found.der).hexdigest()
-            if (fingerprint, found.resource_id) in seen:
-                continue
-            seen.add((fingerprint, found.resource_id))
             try:
-                record = certificate_record(found.der, fingerprint)
+                if found.der is None:
+                    record = described_record(found, now)
+                else:
+                    record = certificate_record(found.der, hashlib.sha256(found.der).hexdigest())
             except ValueError:
                 skipped += 1
                 continue
+            if (record["fingerprint"], found.resource_id) in seen:
+                continue
+            seen.add((record["fingerprint"], found.resource_id))
             record["source"] = "cloud_connector"
             record["location"] = {
                 "provider": connector.provider, "account": found.account or account_label(connector), "region": found.region,

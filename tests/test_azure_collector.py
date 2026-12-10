@@ -69,6 +69,11 @@ OTHER, _ = make_cert("shop.example", issuer=(CA.subject, CA_KEY))  # what a wron
 SAML, _ = make_cert("Microsoft Azure Federated SSO Certificate")
 SAML_ENC, _ = make_cert("Payroll token encryption")
 APP_CERT, _ = make_cert("payments-api client certificate")
+APIM_GW, _ = make_cert("api.contoso.example", issuer=(CA.subject, CA_KEY))
+APIM_KV, _ = make_cert("portal.contoso.example", issuer=(CA.subject, CA_KEY))
+APIM_BACKEND, _ = make_cert("backend client", issuer=(CA.subject, CA_KEY))
+APIM_ID = f"/subscriptions/{SUB}/resourceGroups/rg/providers/Microsoft.ApiManagement/service/apim1"
+PRIVATE_THUMB = "C0FFEE" + "00" * 17  # served nowhere we can reach
 EXP = 1830297600  # 2028-01-01 UTC, as Key Vault gives it (seconds)
 CHAIN_P7 = pkcs7.serialize_certificates([CA, AGW], serialization.Encoding.DER)
 
@@ -165,6 +170,42 @@ class FakeAzure:
             return httpx.Response(200, json={"value": [
                 {"id": "fd1/customDomains/www", "properties": {"hostName": "www.example"}},
             ]})
+        if path == f"{base}/providers/Microsoft.ApiManagement/service":
+            return httpx.Response(200, json={"value": [{
+                "id": APIM_ID, "name": "apim1", "location": "Australia East",
+                "properties": {
+                    "hostnameConfigurations": [
+                        # Azure's own domain: Microsoft's certificate, skipped.
+                        {"type": "Proxy", "hostName": "apim1.azure-api.net", "certificateSource": "BuiltIn"},
+                        # Custom domain served publicly: matched by thumbprint.
+                        {"type": "Proxy", "hostName": "api.contoso.example", "certificateSource": "Custom",
+                         "certificate": {"thumbprint": sha1(APIM_GW), "subject": "CN=api.contoso.example",
+                                         "expiry": "2027-03-01T00:00:00.0000000Z"}},
+                        # From Key Vault: read through the certificates API.
+                        {"type": "DeveloperPortal", "hostName": "portal.contoso.example", "certificateSource": "KeyVault",
+                         "keyVaultId": "https://kv1.vault.azure.net/secrets/apim-portal",
+                         "certificate": {"thumbprint": sha1(APIM_KV), "subject": "CN=portal.contoso.example",
+                                         "expiry": "2027-03-01T00:00:00Z"}},
+                        # Private: only ARM's description.
+                        {"type": "Management", "hostName": "mgmt.internal.example", "certificateSource": "Custom",
+                         "certificate": {"thumbprint": PRIVATE_THUMB, "subject": "CN=mgmt.internal.example",
+                                         "expiry": "2027-01-15T00:00:00Z"}},
+                    ],
+                    "certificates": [
+                        {"storeName": "Root", "certificate": {"thumbprint": "AA" * 20, "subject": "CN=Contoso Root",
+                                                               "expiry": "2030-01-01T00:00:00Z"}},
+                        {"storeName": "CertificateAuthority", "certificate": {"subject": "CN=no thumbprint"}},
+                    ],
+                },
+            }]})
+        if path == f"{APIM_ID}/certificates":
+            return httpx.Response(200, json={"value": [
+                {"id": f"{APIM_ID}/certificates/backend-kv", "name": "backend-kv", "properties": {
+                    "subject": "CN=backend client", "thumbprint": sha1(APIM_BACKEND), "expirationDate": "2027-06-01T00:00:00Z",
+                    "keyVault": {"secretIdentifier": "https://kv1.vault.azure.net/secrets/apim-backend"}}},
+                {"id": f"{APIM_ID}/certificates/uploaded", "name": "uploaded", "properties": {
+                    "subject": "CN=partner mTLS", "thumbprint": "bb" * 20, "expirationDate": "2026-12-20T00:00:00Z"}},
+            ]})
         if path == f"{base}/providers/Microsoft.Network/frontDoors":
             return httpx.Response(200, json={"value": []})
         if path == f"{base}/resources":
@@ -196,6 +237,10 @@ class FakeAzure:
             return httpx.Response(200, json={"id": "https://kv1.vault.azure.net/certificates/api/v1", "cer": b64(der(VAULT_CERT))})
         if path == "/certificates/web-kv":
             return httpx.Response(200, json={"id": "https://kv1.vault.azure.net/certificates/web-kv/v1", "cer": b64(der(WEB_KV))})
+        if path == "/certificates/apim-portal":
+            return httpx.Response(200, json={"id": "https://kv1.vault.azure.net/certificates/apim-portal/v1", "cer": b64(der(APIM_KV))})
+        if path == "/certificates/apim-backend":
+            return httpx.Response(200, json={"id": "https://kv1.vault.azure.net/certificates/apim-backend/v1", "cer": b64(der(APIM_BACKEND))})
         if path == "/certificates/agw-kv":
             return httpx.Response(200, json={"id": "https://kv1.vault.azure.net/certificates/agw-kv/v1", "cer": b64(der(AGW_KV))})
         return httpx.Response(404)
@@ -236,7 +281,7 @@ def azure() -> FakeAzure:
 
 @pytest.fixture
 def collector(azure: FakeAzure) -> AzureCollector:
-    served = {"www.example": FD, "shop.example": SHOP, "internal.example": OTHER}
+    served = {"www.example": FD, "shop.example": SHOP, "internal.example": OTHER, "api.contoso.example": APIM_GW}
 
     async def tls_fetch(host: str) -> bytes:
         return der(served[host])
@@ -464,3 +509,47 @@ async def test_app_registration_client_secrets(collector: AzureCollector, azure:
     assert prod.valid_to == datetime(2027, 1, 20, tzinfo=timezone.utc)
     assert prod.valid_from == datetime(2026, 1, 1, tzinfo=timezone.utc)
     assert prod.resource_id == "applications/app1/passwordCredentials/p1" and prod.account == DIRECTORY
+
+
+async def test_api_management_certificates(collector: AzureCollector, azure: FakeAzure) -> None:
+    result = await collector.collect(config(["apim"]), SECRET)
+
+    [service] = result.services
+    assert (service.service, service.status, service.count) == ("apim", "ok", 6)
+    assert service.message == "1 certificate without a thumbprint or expiry date (not listed)"
+    by_name = {c.name: c for c in result.certificates}
+    assert "apim1 (apim1.azure-api.net)" not in by_name  # Azure's own
+    gateway = by_name["apim1 (api.contoso.example)"]
+    assert gateway.der == der(APIM_GW) and gateway.region == "australiaeast" and gateway.account == SUB
+    assert gateway.resource_id == f"{APIM_ID}/hostnameConfigurations/api.contoso.example"
+    assert by_name["apim1 (portal.contoso.example)"].der == der(APIM_KV)
+    assert by_name["apim1 backend certificate backend-kv"].der == der(APIM_BACKEND)
+    # No public part anywhere: ARM's description (subject, SHA-1 thumbprint, expiry).
+    private = by_name["apim1 (mgmt.internal.example)"]
+    assert private.der is None and private.thumbprint == PRIVATE_THUMB and private.subject == "CN=mgmt.internal.example"
+    assert private.valid_to == datetime(2027, 1, 15, tzinfo=timezone.utc)
+    root = by_name["apim1 CA certificate (Root)"]
+    assert root.der is None and root.valid_to == datetime(2030, 1, 1, tzinfo=timezone.utc)
+    assert by_name["apim1 backend certificate uploaded"].thumbprint == "bb" * 20
+    # Never a secret's value: Key Vault through the certificates API only.
+    assert not any(r.url.host.endswith(".vault.azure.net") and r.url.path.startswith("/secrets/") for r in azure.requests)
+
+
+async def test_api_management_test_lists_services_only(collector: AzureCollector, azure: FakeAzure) -> None:
+    [result] = await collector.test(config(["apim"]), SECRET)
+    assert (result.service, result.status) == ("apim", "ok")
+    assert not any(r.url.path.endswith("/certificates") for r in azure.requests)
+
+
+async def test_api_management_denied(collector: AzureCollector, azure: FakeAzure) -> None:
+    # Refused both subscription-wide and in the general resource list.
+    azure.denied_paths = {f"/subscriptions/{SUB}/providers/Microsoft.ApiManagement/service", f"/subscriptions/{SUB}/resources"}
+    [result] = (await collector.collect(config(["apim"]), SECRET)).services
+    assert result.status == "denied" and not (await collector.collect(config(["apim"]), SECRET)).certificates
+
+
+def test_arm_times_with_seven_fraction_digits() -> None:
+    from saas_job_api.azure_collector import _iso_time
+
+    assert _iso_time("2027-03-01T00:00:00.1234567Z") == datetime(2027, 3, 1, 0, 0, 0, 123456, tzinfo=timezone.utc)
+    assert _iso_time("not a time") is None
