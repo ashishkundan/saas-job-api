@@ -438,6 +438,33 @@ async def test_secrets_and_keys_become_inventory_items_by_name_and_expiry(app, c
     assert again["api-token"]["fingerprint"] == first and len(again) == 2
 
 
+async def test_api_management_secrets_group_with_their_vault_secret(app, client, cust, collector, clock) -> None:
+    from datetime import timedelta
+
+    now = clock.now()
+    vault_id = "https://kv1.vault.azure.net/secrets/db-password"
+    apim = "/subscriptions/s1/resourceGroups/rg/providers/Microsoft.ApiManagement/service/apim1"
+    collector.credentials = [
+        FoundCredential("key-vault-secret", "db-password", "kv1", now + timedelta(days=9), "key-vault", vault_id, account="s1"),
+        # The same vault secret, used by an API Management named value: keyed by the vault secret.
+        FoundCredential("key-vault-secret", "db-password", "kv1", now + timedelta(days=9), "apim", f"{apim}/namedValues/db",
+                        account="s1", key_id=vault_id, place="apim1 named value db-password"),
+        FoundCredential("apim-subscription", "Partner A", "apim1", now + timedelta(days=40), "apim",
+                        f"{apim}/subscriptions/partner", account="s1"),
+    ]
+    await _create(client, cust, config={**AZURE, "services": ["key-vault", "apim"]})
+    await _tick(app)
+    assert await _scanner(app).run_once() == 1
+
+    items = {i["subject"]: i for i in (await client.get(CERTS, headers=cust)).json()}
+    assert set(items) == {"db-password", "Partner A"}
+    places = {(p["cloud"]["service"], p["cloud"]["name"]) for p in items["db-password"]["locations"]}
+    assert places == {("key-vault", "kv1"), ("apim", "apim1 named value db-password")}
+    assert items["db-password"]["issuer"] == "kv1"
+    partner = items["Partner A"]
+    assert partner["kind"] == "apim-subscription" and partner["issuer"] == "apim1" and partner["status"] == "valid"
+
+
 async def test_a_partly_readable_service_in_a_test(app, client, cust, collector) -> None:
     saved = await _create(client, cust)
     collector.partial = {"key-vault"}

@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 CertificateStatus = Literal["expired", "expiring", "valid"]
 # What an inventory item is: a certificate, or an expiring credential that
 # isn't one (read by name and expiry only, never its value).
-ItemKind = Literal["certificate", "client-secret", "key-vault-secret", "key-vault-key"]
+ItemKind = Literal["certificate", "client-secret", "key-vault-secret", "key-vault-key", "apim-subscription"]
 
 
 class CertificateLocation(BaseModel):
