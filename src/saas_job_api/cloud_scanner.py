@@ -36,11 +36,13 @@ from .cloud_connectors import (
     CloudCollector,
     CloudConnector,
     CollectorAuthError,
+    CollectResult,
     FoundCredential,
     account_label,
     service_readable,
     status_from,
 )
+from .identity_store import IdentityStoreBase
 from .secret_store import SecretStoreBase, SecretStoreError
 from .audit_store_base import AuditLogStoreBase
 from .domain import JobRecord
@@ -59,6 +61,8 @@ from .url_check import (
     fetch_public_certificate,
     parse_url,
 )
+
+IDENTITIES_SERVICE = "entra-identities"  # Azure step S: machine identities
 
 logger = logging.getLogger(__name__)
 
@@ -179,6 +183,8 @@ class CloudScanner:
     connector_store: CloudConnectorStoreBase | None = None
     secret_store: SecretStoreBase | None = None
     collectors: dict[str, CloudCollector] = field(default_factory=dict)
+    # Machine identities (Azure step S): each scan's snapshot per connector.
+    identity_store: IdentityStoreBase | None = None
 
     async def run_once(self) -> int:
         """Put back cloud jobs left half-done (e.g. the API restarted mid-scan),
@@ -364,6 +370,7 @@ class CloudScanner:
             job_id=job.job_id, attempt_token=job.receipt_token or job.job_id, tenant_id=job.tenant_id, target_id=target.target_id,
             plugin_id=plugin, plugin_version=CLOUD_CONNECTOR_VERSION, certificates=records, received_at=now,
         )
+        await self._save_identities(connector, result, now)
         await self._set_status(connector, status_from(result.services))
         if not outcome.dedupe:
             await record_audit_event(
@@ -374,6 +381,17 @@ class CloudScanner:
                 now=now,
             )
         logger.info("cloud connector scan completed", extra={"job_id": job.job_id, "tenant_id": job.tenant_id})
+
+    async def _save_identities(self, connector: CloudConnector, result: CollectResult, now: datetime) -> None:
+        """A readable identities service replaces the connector's snapshot; one
+        turned off clears it; a refused one keeps the last good snapshot."""
+        if self.identity_store is None:
+            return
+        read = any(s.service == IDENTITIES_SERVICE and service_readable(s) for s in result.services)
+        if read:
+            await self.identity_store.replace_for_connector(connector.tenant_id, connector.connector_id, result.identities, now)
+        elif IDENTITIES_SERVICE not in (connector.config.get("services") or []):
+            await self.identity_store.delete_for_connector(connector.tenant_id, connector.connector_id)
 
     async def _set_status(self, connector: CloudConnector, status: str) -> None:
         if self.connector_store is None or connector.status == status:
