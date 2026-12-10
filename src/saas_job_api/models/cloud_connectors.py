@@ -35,7 +35,7 @@ class ConnectorUpdateRequest(BaseModel):
 
 class ServiceResultOut(BaseModel):
     service: str
-    status: Literal["ok", "denied", "error"]
+    status: Literal["ok", "partial", "denied", "error"]
     message: str | None = None
 
 

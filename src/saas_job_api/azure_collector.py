@@ -15,13 +15,20 @@ registration (client ID + secret) the customer gave read-only access:
                certificate each domain serves, read with one TLS handshake
                through the cloud scanner's public-only path
   key-vault    every certificate in every vault the app can see (the public
-               "cer" part only)
-  entra-sso    SAML signing certificates of enterprise apps (the "Verify"
-               key credentials Microsoft Graph returns, public part only)
+               "cer" part only), and the vault's secrets and keys by name
+               and expiry date: only the LIST calls, which return no values
+               (a secret's own GET would return its value, so it is never
+               called). Secrets and keys backing a certificate are skipped.
+  entra-sso    Microsoft Entra ID (the service id is kept from when it read
+               SAML apps only): enterprise apps' SAML signing and token
+               encryption certificates, and app registrations' certificates
+               and client secrets (name and end date; Graph never returns a
+               secret's value)
 
-Only read calls are made. Private keys are never requested: Key Vault is
-read through its certificates API (never secrets), App Service's pfxBlob is
-never asked for, and Graph returns no private key.
+Only read calls are made. Private keys and secret values are never
+requested: Key Vault certificates are read through the certificates API,
+secrets and keys only through their lists, App Service's pfxBlob is never
+asked for, and Graph returns neither.
 
 Every HTTP call goes through one httpx client, so tests pass a mock transport.
 """
@@ -34,6 +41,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -46,6 +54,7 @@ from .cloud_connectors import (
     CollectorAuthError,
     CollectResult,
     FoundCertificate,
+    FoundCredential,
     ServiceResult,
 )
 
@@ -250,7 +259,7 @@ def _vault_certificate_url(key_vault_id: str) -> str | None:
 # ── The collector ──
 
 
-ServiceReader = Callable[["_Session", list[str], dict[str, Any]], Awaitable[list[FoundCertificate]]]
+ServiceReader = Callable[["_Session", list[str], dict[str, Any]], Awaitable[list[FoundCertificate | FoundCredential]]]
 
 
 async def _list_resources(session: _Session, sub: str, resource_type: str, api_version: str) -> list[dict[str, Any]]:
@@ -327,8 +336,9 @@ class AzureCollector(CloudCollector):
                             service, "denied", "the app can't read any subscription: give it Reader on the subscriptions"))
                         continue
                 notes: list[str] = []  # what the reader saw but couldn't add
+                partly: list[str] = []  # what it couldn't read (makes the service "partial")
                 try:
-                    found = await reader(session, subscriptions, {**config, "_full": full, "_notes": notes})
+                    found = await reader(session, subscriptions, {**config, "_full": full, "_notes": notes, "_partly": partly})
                 except (_Denied, _Failed, CollectorAuthError) as exc:
                     result.services.append(_result_for(service, exc))
                     continue
@@ -336,9 +346,11 @@ class AzureCollector(CloudCollector):
                     logger.exception("azure collector: service failed", extra={"service": service})
                     result.services.append(ServiceResult(service, "error", f"couldn't read this service ({type(exc).__name__})"))
                     continue
-                result.services.append(ServiceResult(service, "ok", "; ".join(notes) or None, count=len(found)))
+                result.services.append(ServiceResult(
+                    service, "partial" if partly else "ok", "; ".join(partly + notes) or None, count=len(found)))
                 if full:
-                    result.certificates.extend(found)
+                    result.certificates.extend(f for f in found if isinstance(f, FoundCertificate))
+                    result.credentials.extend(f for f in found if isinstance(f, FoundCredential))
             return result
 
     def _readers(self) -> dict[str, ServiceReader]:
@@ -473,8 +485,10 @@ class AzureCollector(CloudCollector):
             logger.info("azure collector: served certificate unreachable", extra={"host": host})
             return None
 
-    async def _key_vault(self, session: _Session, subscriptions: list[str], config: dict[str, Any]) -> list[FoundCertificate]:
-        found: list[FoundCertificate] = []
+    async def _key_vault(self, session: _Session, subscriptions: list[str], config: dict[str, Any]) -> list[FoundCertificate | FoundCredential]:
+        found: list[FoundCertificate | FoundCredential] = []
+        no_expiry = 0
+        closed: list[str] = []  # vaults whose secrets/keys list was refused
         vaults: list[dict[str, Any]] = []
         for sub in subscriptions:
             items = await session.pages(
@@ -501,12 +515,43 @@ class AzureCollector(CloudCollector):
                     found.append(FoundCertificate(
                         der=der, service="key-vault", resource_id=str(body.get("id") or cert_id),
                         region=_region(vault), account=vault["_sub"], name=cert_id.rsplit("/", 1)[-1]))
+            # Secrets and keys: the lists only (no values). One refused list
+            # doesn't lose the certificates already read.
+            for kind, path in (("key-vault-secret", "secrets"), ("key-vault-key", "keys")):
+                try:
+                    items = await session.pages(f"{base}/{path}", VAULT_SCOPE, {"api-version": VAULT_API})
+                except _Denied:
+                    if name not in closed:
+                        closed.append(name)
+                    continue
+                for item in items:
+                    item_id = str(item.get("id") or item.get("kid") or "")
+                    attributes = item.get("attributes") or {}
+                    if not item_id.startswith(f"{base}/{path}/") or item.get("managed") or attributes.get("enabled") is False:
+                        continue  # a certificate's own secret/key, or switched off
+                    expires = _epoch(attributes.get("exp"))
+                    if expires is None:
+                        no_expiry += 1
+                        continue
+                    found.append(FoundCredential(
+                        credential_type=kind, name=item_id.rstrip("/").rsplit("/", 1)[-1], owner=name,
+                        valid_to=expires, valid_from=_epoch(attributes.get("nbf")) or _epoch(attributes.get("created")),
+                        service="key-vault", resource_id=item_id, region=_region(vault), account=vault["_sub"]))
+        if closed:
+            config["_partly"].append(
+                f"secrets and keys not read in {', '.join(closed[:3])}{' and others' if len(closed) > 3 else ''}: "
+                "give the app the Key Vault Reader role (or List for secrets and keys in the vault's access policy)")
+        if no_expiry:
+            config["_notes"].append(
+                f"{no_expiry} secret{'s' if no_expiry != 1 else ''} or key{'s' if no_expiry != 1 else ''} "
+                "with no expiry date set (not listed)")
         return found
 
-    async def _entra_sso(self, session: _Session, subscriptions: list[str], config: dict[str, Any]) -> list[FoundCertificate]:
-        found: list[FoundCertificate] = []
+    async def _entra_sso(self, session: _Session, subscriptions: list[str], config: dict[str, Any]) -> list[FoundCertificate | FoundCredential]:
+        found: list[FoundCertificate | FoundCredential] = []
         if not config["_full"]:
             await session.get(f"{GRAPH}/v1.0/servicePrincipals", GRAPH_SCOPE, {"$top": "1", "$select": "id"})
+            await session.get(f"{GRAPH}/v1.0/applications", GRAPH_SCOPE, {"$top": "1", "$select": "id"})
             return found
         apps = await session.pages(
             f"{GRAPH}/v1.0/servicePrincipals", GRAPH_SCOPE,
@@ -518,19 +563,74 @@ class AzureCollector(CloudCollector):
                 one = await session.get(f"{GRAPH}/v1.0/servicePrincipals/{quote(str(app.get('id')))}", GRAPH_SCOPE,
                                         {"$select": "id,displayName,keyCredentials"})
                 credentials = one.get("keyCredentials") or []
-            for credential in credentials:
-                if credential.get("usage") != "Verify" or credential.get("type") != "AsymmetricX509Cert":
-                    continue  # "Sign" credentials hold the private key, which Graph never returns anyway
-                der = _der_of(_b64(credential.get("key")))
-                if der:
-                    found.append(FoundCertificate(
-                        der=der, service="entra-sso",
-                        resource_id=f"servicePrincipals/{app.get('id')}/keyCredentials/{credential.get('keyId')}",
-                        region=None, account=str(config["directoryId"]), name=str(app.get("displayName") or "") or None))
+            found.extend(_key_credentials(
+                credentials, f"servicePrincipals/{app.get('id')}", str(config["directoryId"]), str(app.get("displayName") or ""),
+                {"Verify": "SAML signing", "Encrypt": "token encryption"}))
+        # App registrations: their certificates and client secrets.
+        apps = await session.pages(
+            f"{GRAPH}/v1.0/applications", GRAPH_SCOPE,
+            {"$select": "id,appId,displayName,keyCredentials,passwordCredentials"})
+        for app in apps:
+            app_name = str(app.get("displayName") or app.get("appId") or "")
+            credentials = app.get("keyCredentials") or []
+            if any(c.get("key") is None for c in credentials):
+                one = await session.get(f"{GRAPH}/v1.0/applications/{quote(str(app.get('id')))}", GRAPH_SCOPE,
+                                        {"$select": "id,keyCredentials"})
+                credentials = one.get("keyCredentials") or []
+            found.extend(_key_credentials(
+                credentials, f"applications/{app.get('id')}", str(config["directoryId"]), app_name,
+                {"Verify": "app registration certificate", "Encrypt": "token encryption"}))
+            for secret in app.get("passwordCredentials") or []:
+                expires = _iso_time(secret.get("endDateTime"))
+                if expires is None:
+                    continue
+                label = str(secret.get("displayName") or "") or (f"secret {secret.get('hint')}…" if secret.get("hint") else "client secret")
+                found.append(FoundCredential(
+                    credential_type="client-secret", name=label, owner=app_name or None, valid_to=expires,
+                    valid_from=_iso_time(secret.get("startDateTime")), service="entra-sso",
+                    resource_id=f"applications/{app.get('id')}/passwordCredentials/{secret.get('keyId')}",
+                    account=str(config["directoryId"])))
         return found
 
 
 ARM_SERVICES = frozenset({"app-service", "app-gateway", "front-door", "key-vault"})
+
+
+def _key_credentials(
+    credentials: list[dict[str, Any]], owner_path: str, directory: str, owner_name: str, roles: dict[str, str],
+) -> list[FoundCertificate]:
+    """The public certificates among an app's key credentials ("Verify" and
+    "Encrypt"; "Sign" ones hold a private key Graph never returns anyway)."""
+    found: list[FoundCertificate] = []
+    for credential in credentials:
+        role = roles.get(str(credential.get("usage")))
+        if role is None or credential.get("type") != "AsymmetricX509Cert":
+            continue
+        der = _der_of(_b64(credential.get("key")))
+        if der:
+            found.append(FoundCertificate(
+                der=der, service="entra-sso", resource_id=f"{owner_path}/keyCredentials/{credential.get('keyId')}",
+                region=None, account=directory, name=f"{owner_name} ({role})" if owner_name else role))
+    return found
+
+
+def _epoch(value: Any) -> datetime | None:
+    """Key Vault times are seconds since 1970 (UTC)."""
+    try:
+        return datetime.fromtimestamp(int(value), tz=timezone.utc) if value is not None else None
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def _iso_time(value: Any) -> datetime | None:
+    """Graph times: "2027-03-04T10:00:00Z"."""
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
 def _region(resource: dict[str, Any]) -> str | None:

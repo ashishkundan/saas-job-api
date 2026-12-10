@@ -26,7 +26,12 @@ from typing import Any, Literal
 Provider = Literal["azure", "aws", "gcp"]
 PROVIDERS: tuple[Provider, ...] = ("azure", "aws", "gcp")
 ConnectorStatus = Literal["untested", "ok", "partial", "failing"]
-ServiceStatus = Literal["ok", "denied", "error"]
+# "partial": the service was read, but part of it wasn't (e.g. a vault's
+# certificates were, its secrets and keys weren't); the message says what.
+ServiceStatus = Literal["ok", "partial", "denied", "error"]
+# Credentials that expire but aren't certificates (no public certificate to
+# fingerprint): read by name and expiry date only, never their values.
+CredentialType = Literal["client-secret", "key-vault-secret", "key-vault-key"]
 
 PLUGIN_REF: dict[str, str] = {"azure": "cloud-azure", "aws": "cloud-aws", "gcp": "cloud-gcp"}
 PROVIDER_LABEL: dict[str, str] = {"azure": "Azure", "aws": "AWS", "gcp": "Google Cloud"}
@@ -186,10 +191,27 @@ class FoundCertificate:
     name: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class FoundCredential:
+    """One expiring credential that isn't a certificate (a client secret, a
+    Key Vault secret or key): its name and dates only, never its value."""
+
+    credential_type: CredentialType
+    name: str
+    owner: str | None  # the app or vault it belongs to
+    valid_to: datetime
+    service: str
+    resource_id: str
+    valid_from: datetime | None = None
+    region: str | None = None
+    account: str | None = None
+
+
 @dataclass(slots=True)
 class CollectResult:
     services: list[ServiceResult] = field(default_factory=list)
     certificates: list[FoundCertificate] = field(default_factory=list)
+    credentials: list[FoundCredential] = field(default_factory=list)
 
 
 class CollectorAuthError(Exception):
@@ -219,7 +241,12 @@ def status_from(results: list[ServiceResult]) -> ConnectorStatus:
     ok = sum(r.status == "ok" for r in results)
     if ok == len(results):
         return "ok"
-    return "partial" if ok else "failing"
+    return "partial" if any(service_readable(r) for r in results) else "failing"
+
+
+def service_readable(result: ServiceResult) -> bool:
+    """Read at least in part (its findings count)."""
+    return result.status in ("ok", "partial")
 
 
 def results_json(results: list[ServiceResult], at: datetime) -> dict[str, Any]:

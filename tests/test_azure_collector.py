@@ -67,6 +67,9 @@ WEB_KV, _ = make_cert("kv-backed.example", issuer=(CA.subject, CA_KEY))
 SHOP, _ = make_cert("shop.example", issuer=(CA.subject, CA_KEY))
 OTHER, _ = make_cert("shop.example", issuer=(CA.subject, CA_KEY))  # what a wrong site serves
 SAML, _ = make_cert("Microsoft Azure Federated SSO Certificate")
+SAML_ENC, _ = make_cert("Payroll token encryption")
+APP_CERT, _ = make_cert("payments-api client certificate")
+EXP = 1830297600  # 2028-01-01 UTC, as Key Vault gives it (seconds)
 CHAIN_P7 = pkcs7.serialize_certificates([CA, AGW], serialization.Encoding.DER)
 
 
@@ -81,6 +84,7 @@ class FakeAzure:
         self.list_omits_saml_key = True
         self.group_reader_only = False  # Reader on resource groups, not on the subscription
         self.web_without_cer_blob = False  # what Azure really returns: cerBlob empty
+        self.denied_paths: set[str] = set()  # e.g. a vault's /secrets list refused
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)
@@ -97,7 +101,7 @@ class FakeAzure:
                 })
             scope = parse_qs(request.content.decode())["scope"][0]
             return httpx.Response(200, json={"access_token": f"token-for-{scope}", "expires_in": 3600})
-        if host in self.denied_hosts:
+        if host in self.denied_hosts or path in self.denied_paths:
             return httpx.Response(403, json={"error": {"code": "Forbidden"}})
         if host == "management.azure.com":
             return self.arm(path, request)
@@ -169,7 +173,22 @@ class FakeAzure:
         return httpx.Response(404)
 
     def vault(self, path: str) -> httpx.Response:
-        assert not path.startswith("/secrets"), "the collector must never read Key Vault secrets"
+        # The secrets LIST has no values; a single secret's GET would return one.
+        assert not path.startswith("/secrets/"), "the collector must never read a Key Vault secret's value"
+        if path == "/secrets":
+            base = "https://kv1.vault.azure.net/secrets"
+            return httpx.Response(200, json={"value": [
+                {"id": f"{base}/api-token", "attributes": {"enabled": True, "exp": EXP, "created": EXP - 86400 * 365}},
+                {"id": f"{base}/api", "managed": True, "attributes": {"enabled": True, "exp": EXP}},  # the certificate's own
+                {"id": f"{base}/old-token", "attributes": {"enabled": False, "exp": EXP}},  # switched off
+                {"id": f"{base}/forever", "attributes": {"enabled": True}},  # no expiry date
+            ]})
+        if path == "/keys":
+            base = "https://kv1.vault.azure.net/keys"
+            return httpx.Response(200, json={"value": [
+                {"kid": f"{base}/signing-key", "attributes": {"enabled": True, "exp": EXP, "nbf": EXP - 86400}},
+                {"kid": f"{base}/api", "managed": True, "attributes": {"enabled": True, "exp": EXP}},
+            ]})
         if path == "/certificates":
             return httpx.Response(200, json={"value": [{"id": "https://kv1.vault.azure.net/certificates/api"}],
                                              "nextLink": None})
@@ -184,11 +203,25 @@ class FakeAzure:
     def graph(self, path: str) -> httpx.Response:
         verify = {"keyId": "k1", "type": "AsymmetricX509Cert", "usage": "Verify", "key": b64(der(SAML))}
         sign = {"keyId": "k2", "type": "AsymmetricX509Cert", "usage": "Sign", "key": None}
+        encrypt = {"keyId": "k3", "type": "AsymmetricX509Cert", "usage": "Encrypt", "key": b64(der(SAML_ENC))}
         if path == "/v1.0/servicePrincipals":
-            listed = {**verify, "key": None} if self.list_omits_saml_key else verify
-            return httpx.Response(200, json={"value": [{"id": "sp1", "displayName": "Payroll SAML", "keyCredentials": [listed, sign]}]})
+            listed = [{**verify, "key": None}, {**encrypt, "key": None}] if self.list_omits_saml_key else [verify, encrypt]
+            return httpx.Response(200, json={"value": [{"id": "sp1", "displayName": "Payroll SAML", "keyCredentials": [*listed, sign]}]})
         if path == "/v1.0/servicePrincipals/sp1":
-            return httpx.Response(200, json={"id": "sp1", "displayName": "Payroll SAML", "keyCredentials": [verify, sign]})
+            return httpx.Response(200, json={"id": "sp1", "displayName": "Payroll SAML", "keyCredentials": [verify, encrypt, sign]})
+        app_cert = {"keyId": "a1", "type": "AsymmetricX509Cert", "usage": "Verify", "key": b64(der(APP_CERT))}
+        if path == "/v1.0/applications":
+            return httpx.Response(200, json={"value": [
+                {"id": "app1", "appId": "11111111-2222", "displayName": "Payments API", "keyCredentials": [{**app_cert, "key": None}],
+                 "passwordCredentials": [
+                     {"keyId": "p1", "displayName": "prod", "hint": "Ab1", "startDateTime": "2026-01-01T00:00:00Z",
+                      "endDateTime": "2027-01-20T00:00:00Z"},
+                     {"keyId": "p2", "displayName": None, "hint": "Zz9", "endDateTime": "2026-12-25T00:00:00Z"},
+                 ]},
+                {"id": "app2", "appId": "33333333-4444", "displayName": "No credentials", "keyCredentials": [], "passwordCredentials": []},
+            ]})
+        if path == "/v1.0/applications/app1":
+            return httpx.Response(200, json={"id": "app1", "keyCredentials": [app_cert]})
         return httpx.Response(404)
 
 
@@ -215,7 +248,7 @@ async def test_collect_reads_every_service(collector: AzureCollector, azure: Fak
     result = await collector.collect(config(), SECRET)
 
     assert [(s.service, s.status, s.count) for s in result.services] == [
-        ("app-service", "ok", 1), ("app-gateway", "ok", 2), ("front-door", "ok", 1), ("key-vault", "ok", 1), ("entra-sso", "ok", 1),
+        ("app-service", "ok", 1), ("app-gateway", "ok", 2), ("front-door", "ok", 1), ("key-vault", "ok", 3), ("entra-sso", "ok", 5),
     ]
     by_name = {c.name: c for c in result.certificates}
     assert by_name["web-cert"].der == der(WEB)
@@ -226,16 +259,20 @@ async def test_collect_reads_every_service(collector: AzureCollector, azure: Fak
     assert by_name["agw1/from-kv"].der == der(AGW_KV)
     assert by_name["www.example"].der == der(FD) and by_name["www.example"].service == "front-door"
     assert by_name["api"].der == der(VAULT_CERT) and by_name["api"].resource_id.endswith("/certificates/api/v1")
-    assert by_name["Payroll SAML"].der == der(SAML) and by_name["Payroll SAML"].account == DIRECTORY
-    # Only the Verify credential: one SAML certificate, not two.
-    assert sum(c.service == "entra-sso" for c in result.certificates) == 1
+    saml = by_name["Payroll SAML (SAML signing)"]
+    assert saml.der == der(SAML) and saml.account == DIRECTORY
+    assert by_name["Payroll SAML (token encryption)"].der == der(SAML_ENC)
+    assert by_name["Payments API (app registration certificate)"].der == der(APP_CERT)
+    # Verify and Encrypt only ("Sign" holds the private key): three Entra certificates.
+    assert sum(c.service == "entra-sso" for c in result.certificates) == 3
 
 
 async def test_never_asks_for_a_private_key_and_never_sends_the_secret_elsewhere(collector: AzureCollector, azure: FakeAzure) -> None:
     await collector.collect(config(), SECRET)
 
     for request in azure.requests:
-        assert "/secrets" not in request.url.path
+        # The secrets list only (no values); never one secret.
+        assert not (request.url.host.endswith(".vault.azure.net") and request.url.path.startswith("/secrets/"))
         assert "pfxBlob" not in str(request.url)
         assert request.method in {"GET", "POST"}
         if request.method == "POST":
@@ -278,7 +315,7 @@ async def test_reader_on_resource_groups_only(collector: AzureCollector, azure: 
     result = await collector.collect(config(), SECRET)
 
     assert [(s.service, s.status, s.count) for s in result.services] == [
-        ("app-service", "ok", 1), ("app-gateway", "ok", 0), ("front-door", "ok", 0), ("key-vault", "ok", 1), ("entra-sso", "ok", 1),
+        ("app-service", "ok", 1), ("app-gateway", "ok", 0), ("front-door", "ok", 0), ("key-vault", "ok", 3), ("entra-sso", "ok", 5),
     ]
     web = next(c for c in result.certificates if c.service == "app-service")
     assert web.der == der(WEB) and web.name == "web-cert"
@@ -386,3 +423,44 @@ def test_request_urls_are_not_logged() -> None:
     finally:
         root.setLevel(saved[0])
         root.handlers[:] = saved[1]
+
+
+async def test_key_vault_secrets_and_keys_by_name_and_expiry_only(collector: AzureCollector, azure: FakeAzure) -> None:
+    result = await collector.collect(config(["key-vault"]), SECRET)
+
+    [service] = result.services
+    assert service.status == "ok" and service.count == 3
+    assert service.message == "1 secret or key with no expiry date set (not listed)"
+    found = {(c.credential_type, c.name): c for c in result.credentials}
+    # A certificate's own secret and key, a switched-off secret and one that never expires are left out.
+    assert set(found) == {("key-vault-secret", "api-token"), ("key-vault-key", "signing-key")}
+    token = found[("key-vault-secret", "api-token")]
+    assert token.owner == "kv1" and token.valid_to == datetime(2028, 1, 1, tzinfo=timezone.utc)
+    assert token.resource_id == "https://kv1.vault.azure.net/secrets/api-token" and token.account == SUB
+    assert found[("key-vault-key", "signing-key")].valid_from == datetime(2027, 12, 31, tzinfo=timezone.utc)
+    vault_paths = [r.url.path for r in azure.requests if r.url.host == "kv1.vault.azure.net"]
+    assert "/secrets" in vault_paths and not any(p.startswith("/secrets/") or p.startswith("/keys/") for p in vault_paths)
+
+
+async def test_secrets_list_refused_is_partial(collector: AzureCollector, azure: FakeAzure) -> None:
+    azure.denied_paths.add("/secrets")
+    result = await collector.collect(config(["key-vault"]), SECRET)
+
+    [service] = result.services
+    assert service.status == "partial"
+    assert service.message.startswith("secrets and keys not read in kv1: give the app the Key Vault Reader role")
+    # The certificates and keys still read.
+    assert [c.name for c in result.certificates] == ["api"]
+    assert [c.name for c in result.credentials] == ["signing-key"]
+
+
+async def test_app_registration_client_secrets(collector: AzureCollector, azure: FakeAzure) -> None:
+    result = await collector.collect(config(["entra-sso"]), SECRET)
+
+    secrets = {c.name: c for c in result.credentials}
+    assert set(secrets) == {"prod", "secret Zz9…"}  # no name: its hint stands in
+    prod = secrets["prod"]
+    assert (prod.credential_type, prod.owner, prod.service) == ("client-secret", "Payments API", "entra-sso")
+    assert prod.valid_to == datetime(2027, 1, 20, tzinfo=timezone.utc)
+    assert prod.valid_from == datetime(2026, 1, 1, tzinfo=timezone.utc)
+    assert prod.resource_id == "applications/app1/passwordCredentials/p1" and prod.account == DIRECTORY

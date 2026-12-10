@@ -14,6 +14,7 @@ from saas_job_api.cloud_connectors import (
     CollectResult,
     CollectorAuthError,
     FoundCertificate,
+    FoundCredential,
     ServiceResult,
     aws_external_id,
 )
@@ -45,6 +46,8 @@ class FakeCollector(CloudCollector):
         self.refuse = False
         self.denied: set[str] = set()
         self.certificates: list[FoundCertificate] = []
+        self.credentials: list[FoundCredential] = []
+        self.partial: set[str] = set()
         self.secrets_seen: list[str | None] = []
 
     def _results(self, config: dict[str, Any]) -> list[ServiceResult]:
@@ -52,7 +55,8 @@ class FakeCollector(CloudCollector):
             raise CollectorAuthError("AADSTS7000215: invalid client secret")
         return [
             ServiceResult(s, "denied", "403 Forbidden") if s in self.denied
-            else ServiceResult(s, "ok", count=sum(c.service == s for c in self.certificates))
+            else ServiceResult(s, "partial" if s in self.partial else "ok", "secrets not read" if s in self.partial else None,
+                               count=sum(c.service == s for c in [*self.certificates, *self.credentials]))
             for s in config["services"]
         ]
 
@@ -63,8 +67,9 @@ class FakeCollector(CloudCollector):
     async def collect(self, config, secret):
         self.secrets_seen.append(secret)
         results = self._results(config)
-        ok = {r.service for r in results if r.status == "ok"}
-        return CollectResult(services=results, certificates=[c for c in self.certificates if c.service in ok])
+        ok = {r.service for r in results if r.status in ("ok", "partial")}
+        return CollectResult(services=results, certificates=[c for c in self.certificates if c.service in ok],
+                             credentials=[c for c in self.credentials if c.service in ok])
 
 
 @pytest.fixture
@@ -386,3 +391,57 @@ async def test_another_customer_sees_nothing(app, client, cust, collector) -> No
     assert (await client.get(mine, headers=other)).json() == []
     assert (await client.get(f"{mine}/{saved['connectorId']}", headers=other)).status_code == 404
     assert (await client.delete(f"{mine}/{saved['connectorId']}", headers=other)).status_code == 404
+
+
+async def test_secrets_and_keys_become_inventory_items_by_name_and_expiry(app, client, cust, collector, clock) -> None:
+    from datetime import timedelta
+
+    now = clock.now()
+    collector.partial = {"key-vault"}
+    collector.credentials = [
+        FoundCredential("key-vault-secret", "api-token", "kv1", now + timedelta(days=5), "key-vault",
+                        "https://kv1.vault.azure.net/secrets/api-token", account="s1", region="australiaeast"),
+        FoundCredential("key-vault-key", "signing-key", "kv1", now + timedelta(days=200), "key-vault",
+                        "https://kv1.vault.azure.net/keys/signing-key", valid_from=now - timedelta(days=1), account="s1"),
+    ]
+    saved = await _create(client, cust)
+    await _tick(app)
+    assert await _scanner(app).run_once() == 1
+
+    items = {i["subject"]: i for i in (await client.get(CERTS, headers=cust)).json()}
+    token = items["api-token"]
+    assert token["kind"] == "key-vault-secret" and token["issuer"] == "kv1" and token["status"] == "expiring"
+    assert token["fingerprint"].startswith("cred:") and token["renewal"] is None
+    [place] = token["locations"]
+    assert place["kind"] == "cloud" and place["cloud"]["service"] == "key-vault" and place["cloud"]["name"] == "kv1"
+    assert place["cloud"]["resourceId"] == "https://kv1.vault.azure.net/secrets/api-token"
+    assert items["signing-key"]["kind"] == "key-vault-key" and items["signing-key"]["status"] == "valid"
+    # A service read only in part makes the connector "partial", not failing.
+    assert (await client.get(f"{BASE}/{saved['connectorId']}", headers=cust)).json()["status"] == "partial"
+
+    alerts = (await client.get(f"/admin/v1/tenants/{TEST_TENANT_ID}/alerts", headers=cust)).json()["alerts"]
+    [alert] = [a for a in alerts if a["certificate"] and a["certificate"]["subject"] == "api-token"]
+    assert alert["kind"] == "certificate_expiring" and alert["certificate"]["kind"] == "key-vault-secret"
+
+    # The same secret found again next scan is the same item (stable key).
+    first = token["fingerprint"]
+    clock.advance(3600)
+    assert (await client.post(f"{BASE}/{saved['connectorId']}/scan", headers=cust)).status_code == 202
+    assert await _tick(app) == 1
+    assert await _scanner(app).run_once() == 1
+    again = {i["subject"]: i for i in (await client.get(CERTS, headers=cust)).json()}
+    assert again["api-token"]["fingerprint"] == first and len(again) == 2
+
+
+async def test_a_partly_readable_service_in_a_test(app, client, cust, collector) -> None:
+    saved = await _create(client, cust)
+    collector.partial = {"key-vault"}
+    resp = await client.post(f"{BASE}/{saved['connectorId']}/test", headers=cust)
+    assert resp.status_code == 200, resp.text
+    result = resp.json()
+    assert result["status"] == "partial"
+    assert [(s["service"], s["status"]) for s in result["services"]] == [("app-service", "ok"), ("key-vault", "partial")]
+    # Testing new details (not saved yet) answers the same way.
+    fresh = await client.post(f"{BASE}/test", headers=cust, json={"provider": "azure", "config": AZURE, "secret": SECRET})
+    assert fresh.status_code == 200, fresh.text
+    assert [s["status"] for s in fresh.json()["services"]] == ["ok", "partial"]

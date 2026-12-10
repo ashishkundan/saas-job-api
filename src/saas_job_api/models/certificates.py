@@ -8,6 +8,9 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 CertificateStatus = Literal["expired", "expiring", "valid"]
+# What an inventory item is: a certificate, or an expiring credential that
+# isn't one (read by name and expiry only, never its value).
+ItemKind = Literal["certificate", "client-secret", "key-vault-secret", "key-vault-key"]
 
 
 class CertificateLocation(BaseModel):
@@ -86,6 +89,10 @@ class CertificateItem(BaseModel):
     # Set when the certificate was added by hand (also when a scan found it too).
     # One entered by hand has no fingerprint: "manual:<certificateId>" stands in.
     manual: ManualInfo | None = None
+    # "certificate", or a client secret / Key Vault secret / key: those have no
+    # certificate, so subject is their name, issuer their app or vault, and
+    # fingerprint a stand-in ("cred:...").
+    kind: ItemKind = "certificate"
     # Renewal tracking per place (expired or expiring ones only): set when a
     # newer certificate with the same name is in use.
     renewal: RenewalInfo | None = None

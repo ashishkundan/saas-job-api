@@ -31,7 +31,15 @@ from cryptography import x509
 
 from .audit import record_audit_event
 from .cloud_connector_store import CloudConnectorStoreBase
-from .cloud_connectors import CloudCollector, CloudConnector, CollectorAuthError, account_label, status_from
+from .cloud_connectors import (
+    CloudCollector,
+    CloudConnector,
+    CollectorAuthError,
+    FoundCredential,
+    account_label,
+    service_readable,
+    status_from,
+)
 from .secret_store import SecretStoreBase, SecretStoreError
 from .audit_store_base import AuditLogStoreBase
 from .domain import JobRecord
@@ -95,6 +103,21 @@ def certificate_record(der: bytes, fingerprint: str) -> dict[str, Any]:
         "validFrom": cert.not_valid_before_utc,
         "validTo": cert.not_valid_after_utc,
         "fingerprint": fingerprint,
+    }
+
+
+def credential_record(credential: FoundCredential, now: datetime) -> dict[str, Any]:
+    """An expiring credential that isn't a certificate, as an inventory record:
+    its name as the subject and its app or vault as the issuer. With no
+    certificate to fingerprint, the key is its type and where it lives."""
+    key = hashlib.sha256(f"{credential.credential_type}|{credential.resource_id}".encode()).hexdigest()
+    return {
+        "subject": credential.name,
+        "issuer": credential.owner or "",
+        "serialNumber": "",
+        "validFrom": credential.valid_from or now,
+        "validTo": credential.valid_to,
+        "fingerprint": f"cred:{key}",
     }
 
 
@@ -276,7 +299,7 @@ class CloudScanner:
                 "at": _iso(now), "step": "service", "service": service.service, "status": service.status,
                 "certificates": service.count, **({"message": service.message[:300]} if service.message else {}),
             })
-        if not any(s.status == "ok" for s in result.services):
+        if not any(service_readable(s) for s in result.services):
             # Nothing could be read at all: the credentials or permissions are wrong.
             await self._set_status(connector, "failing")
             await self._fail(job, _Failure("CLOUD_AUTH_FAILED", "NoServiceReadable"), steps, started, plugin=plugin)
@@ -299,6 +322,18 @@ class CloudScanner:
             record["location"] = {
                 "provider": connector.provider, "account": found.account or account_label(connector), "region": found.region,
                 "service": found.service, "resourceId": found.resource_id, "name": found.name,
+            }
+            records.append(record)
+        for credential in result.credentials:
+            record = credential_record(credential, now)
+            if (record["fingerprint"], credential.resource_id) in seen:
+                continue
+            seen.add((record["fingerprint"], credential.resource_id))
+            record["source"] = "cloud_connector"
+            record["location"] = {
+                "provider": connector.provider, "account": credential.account or account_label(connector),
+                "region": credential.region, "service": credential.service, "resourceId": credential.resource_id,
+                "name": credential.owner, "credentialType": credential.credential_type,
             }
             records.append(record)
         steps.append({
