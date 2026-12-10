@@ -15,6 +15,8 @@ from saas_job_api.cloud_connectors import (
     CollectorAuthError,
     FoundCertificate,
     FoundCredential,
+    FoundIdentity,
+    IdentityCredential,
     ServiceResult,
     aws_external_id,
 )
@@ -47,6 +49,7 @@ class FakeCollector(CloudCollector):
         self.denied: set[str] = set()
         self.certificates: list[FoundCertificate] = []
         self.credentials: list[FoundCredential] = []
+        self.identities: list[FoundIdentity] = []
         self.partial: set[str] = set()
         self.secrets_seen: list[str | None] = []
 
@@ -69,7 +72,8 @@ class FakeCollector(CloudCollector):
         results = self._results(config)
         ok = {r.service for r in results if r.status in ("ok", "partial")}
         return CollectResult(services=results, certificates=[c for c in self.certificates if c.service in ok],
-                             credentials=[c for c in self.credentials if c.service in ok])
+                             credentials=[c for c in self.credentials if c.service in ok],
+                             identities=[i for i in self.identities if i.service in ok])
 
 
 @pytest.fixture
@@ -100,6 +104,7 @@ def _scanner(app) -> CloudScanner:
         audit_store=app.state.audit_store, clock=app.state.clock, resolve=never, connect=never,
         allowed_ports=frozenset({443}), connector_store=app.state.cloud_connector_store,
         secret_store=app.state.secret_store, collectors=app.state.cloud_collectors,
+        identity_store=app.state.identity_store,
     )
 
 
@@ -467,3 +472,88 @@ async def test_a_described_certificate_is_keyed_by_its_thumbprint(app, client, c
     assert item["locations"][0]["cloud"]["name"] == "apim1 (mgmt.internal.example)"
     [job] = [j for j in await app.state.store.list_all() if j.run_steps]
     assert job.run_steps[-1]["records"] == 1 and job.run_steps[-1]["unreadable"] == 1
+
+
+
+IDS = f"/admin/v1/tenants/{TEST_TENANT_ID}/identities"
+
+
+def _identities(now) -> list[FoundIdentity]:
+    from datetime import timedelta
+
+    def cred(kind, name, days):
+        return IdentityCredential(kind, name, now + timedelta(days=days))
+
+    s = "entra-identities"
+    return [
+        FoundIdentity("app-registration", "app1", "Payments API", s, app_id="a1", owners=0,
+                      credentials=(cred("secret", "old", -40), cred("secret", "prod", 12), cred("certificate", "cert", 300))),
+        FoundIdentity("app-registration", "app2", "Broken app", s, owners=1, credentials=(cred("secret", "only", -2),)),
+        FoundIdentity("app-registration", "app3", "Empty app", s, owners=1),
+        FoundIdentity("enterprise-app", "sp1", "Payroll SAML", s, detail="SAML single sign-on", enabled=True,
+                      credentials=(cred("certificate", "CN=Payroll", 200),)),
+        FoundIdentity("managed-identity", "mi1", "id-orders", s, detail="user-assigned", resource="/subscriptions/x/id-orders"),
+    ]
+
+
+async def test_machine_identities_are_kept_per_scan(app, client, cust, collector, clock) -> None:
+    from datetime import timedelta
+
+    azure = {**AZURE, "services": ["app-service", "entra-identities"]}
+    collector.identities = _identities(clock.now())
+    saved = await _create(client, cust, config=azure)
+    await _tick(app)
+    assert await _scanner(app).run_once() == 1
+
+    items = (await client.get(IDS, headers=cust)).json()
+    # Most urgent first: all credentials expired, then expiring, valid, none, managed.
+    assert [(i["objectId"], i["status"]) for i in items] == [
+        ("app2", "expired"), ("app1", "expiring"), ("sp1", "valid"), ("app3", "none"), ("mi1", "managed")]
+    payments = items[1]
+    assert payments["secretCount"] == 2 and payments["certificateCount"] == 1 and payments["expiredCount"] == 1
+    assert payments["nextExpiry"].startswith((clock.now() + timedelta(days=12)).date().isoformat())
+    assert payments["owners"] == 0 and payments["connectorId"] == saved["connectorId"]
+    assert [c["status"] for c in payments["credentials"]] == ["expired", "expiring", "valid"]
+    assert items[4]["resource"] == "/subscriptions/x/id-orders" and items[4]["credentials"] == []
+
+    # Next scan replaces the snapshot.
+    collector.identities = collector.identities[:1]
+    clock.advance(3600)
+    await client.post(f"{BASE}/{saved['connectorId']}/scan", headers=cust)
+    await _tick(app)
+    await _scanner(app).run_once()
+    assert [i["objectId"] for i in (await client.get(IDS, headers=cust)).json()] == ["app1"]
+
+    # A refused read keeps the last good snapshot.
+    collector.denied = {"entra-identities"}
+    clock.advance(3600)
+    await client.post(f"{BASE}/{saved['connectorId']}/scan", headers=cust)
+    await _tick(app)
+    await _scanner(app).run_once()
+    assert [i["objectId"] for i in (await client.get(IDS, headers=cust)).json()] == ["app1"]
+
+    # Turned off: cleared at the next scan.
+    collector.denied = set()
+    await client.patch(f"{BASE}/{saved['connectorId']}", json={"config": AZURE}, headers=cust)
+    clock.advance(3600)
+    await client.post(f"{BASE}/{saved['connectorId']}/scan", headers=cust)
+    await _tick(app)
+    await _scanner(app).run_once()
+    assert (await client.get(IDS, headers=cust)).json() == []
+
+
+async def test_machine_identities_go_with_the_connector(app, client, cust, collector, clock) -> None:
+    collector.identities = _identities(clock.now())
+    saved = await _create(client, cust, config={**AZURE, "services": ["entra-identities"]})
+    await _tick(app)
+    await _scanner(app).run_once()
+    assert len((await client.get(IDS, headers=cust)).json()) == 5
+    assert (await client.delete(f"{BASE}/{saved['connectorId']}", headers=cust)).status_code == 200
+    assert (await client.get(IDS, headers=cust)).json() == []
+
+
+async def test_machine_identities_are_per_customer(app, client, cust, collector, clock) -> None:
+    viewer = await login(app, client, "viewer", AdminRole.TENANT_VIEWER, TEST_TENANT_ID)
+    assert (await client.get(IDS, headers=viewer)).status_code == 200
+    other = await login(app, client, "other-admin", AdminRole.TENANT_ADMIN, OTHER)
+    assert (await client.get(IDS, headers=other)).status_code in (403, 404)

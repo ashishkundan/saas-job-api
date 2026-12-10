@@ -24,6 +24,11 @@ registration (client ID + secret) the customer gave read-only access:
                encryption certificates, and app registrations' certificates
                and client secrets (name and end date; Graph never returns a
                secret's value)
+  entra-identities
+               Microsoft Entra ID machine identities: app registrations,
+               enterprise apps and managed identities, each with its
+               credentials' names and end dates (never values), owners
+               count and state. Microsoft's own apps are skipped
   apim         API Management: custom domain certificates, CA certificates
                and backend client certificates. Public part from Key Vault
                or the served site when there is one; otherwise the subject,
@@ -60,6 +65,8 @@ from .cloud_connectors import (
     CollectResult,
     FoundCertificate,
     FoundCredential,
+    FoundIdentity,
+    IdentityCredential,
     ServiceResult,
 )
 
@@ -265,7 +272,7 @@ def _vault_certificate_url(key_vault_id: str) -> str | None:
 # ── The collector ──
 
 
-ServiceReader = Callable[["_Session", list[str], dict[str, Any]], Awaitable[list[FoundCertificate | FoundCredential]]]
+ServiceReader = Callable[["_Session", list[str], dict[str, Any]], Awaitable[list[FoundCertificate | FoundCredential | FoundIdentity]]]
 
 
 async def _list_resources(session: _Session, sub: str, resource_type: str, api_version: str) -> list[dict[str, Any]]:
@@ -317,7 +324,7 @@ class AzureCollector(CloudCollector):
             session = _Session(client, str(config["directoryId"]), str(config["clientId"]), secret)
             # The first sign-in decides whether the credentials work at all.
             try:
-                await session.token(ARM_SCOPE if any(s != "entra-sso" for s in services) else GRAPH_SCOPE)
+                await session.token(ARM_SCOPE if any(s in ARM_SERVICES for s in services) else GRAPH_SCOPE)
             except _Failed as exc:
                 raise CollectorAuthError(str(exc)) from None
             subscriptions: list[str] = []
@@ -357,6 +364,7 @@ class AzureCollector(CloudCollector):
                 if full:
                     result.certificates.extend(f for f in found if isinstance(f, FoundCertificate))
                     result.credentials.extend(f for f in found if isinstance(f, FoundCredential))
+                    result.identities.extend(f for f in found if isinstance(f, FoundIdentity))
             return result
 
     def _readers(self) -> dict[str, ServiceReader]:
@@ -367,6 +375,7 @@ class AzureCollector(CloudCollector):
             "key-vault": self._key_vault,
             "entra-sso": self._entra_sso,
             "apim": self._apim,
+            "entra-identities": self._identities,
         }
 
     async def _subscriptions(self, session: _Session, config: dict[str, Any]) -> list[str]:
@@ -535,6 +544,42 @@ class AzureCollector(CloudCollector):
                 f"{unreadable} certificate{'s' if unreadable != 1 else ''} without a thumbprint or expiry date (not listed)")
         return found
 
+    async def _identities(self, session: _Session, subscriptions: list[str], config: dict[str, Any]) -> list[FoundIdentity]:
+        if not config["_full"]:
+            await session.get(f"{GRAPH}/v1.0/servicePrincipals", GRAPH_SCOPE, {"$top": "1", "$select": "id"})
+            return []
+        directory = str(config["directoryId"]).lower()
+        found: list[FoundIdentity] = []
+        enabled_by_app: dict[str, bool | None] = {}
+        sps = await session.pages(f"{GRAPH}/v1.0/servicePrincipals", GRAPH_SCOPE, {"$select": SP_FIELDS, "$top": "999"})
+        for sp in sps:
+            enabled_by_app[str(sp.get("appId"))] = sp.get("accountEnabled")
+            sp_type = str(sp.get("servicePrincipalType") or "")
+            if sp_type == "ManagedIdentity":
+                found.append(_managed_identity(sp))
+                continue
+            owner_tenant = str(sp.get("appOwnerOrganizationId") or "").lower()
+            enterprise = "WindowsAzureActiveDirectoryIntegratedApp" in (sp.get("tags") or []) or sp.get("preferredSingleSignOnMode")
+            if sp_type != "Application" or not enterprise or owner_tenant == MICROSOFT_TENANT:
+                continue
+            found.append(FoundIdentity(
+                kind="enterprise-app", object_id=str(sp.get("id")), name=str(sp.get("displayName") or sp.get("appId") or ""),
+                service="entra-identities", app_id=sp.get("appId"), enabled=sp.get("accountEnabled"),
+                detail=SSO_MODE.get(str(sp.get("preferredSingleSignOnMode") or ""))
+                or ("from another organisation" if owner_tenant and owner_tenant != directory else None),
+                credentials=_identity_credentials(sp)))
+        apps = await session.pages(
+            f"{GRAPH}/v1.0/applications", GRAPH_SCOPE, {"$select": APP_FIELDS, "$expand": "owners($select=id)"})
+        for app in apps:
+            found.append(FoundIdentity(
+                kind="app-registration", object_id=str(app.get("id")), name=str(app.get("displayName") or app.get("appId") or ""),
+                service="entra-identities", app_id=app.get("appId"), created_at=_iso_time(app.get("createdDateTime")),
+                # An app registration is signed in through its service principal.
+                enabled=enabled_by_app.get(str(app.get("appId"))),
+                owners=len(app["owners"]) if isinstance(app.get("owners"), list) else None,
+                credentials=_identity_credentials(app)))
+        return found
+
     async def _served_certificate(self, host: str) -> bytes | None:
         if self._tls_fetch is None:
             return None
@@ -653,6 +698,39 @@ class AzureCollector(CloudCollector):
 
 
 ARM_SERVICES = frozenset({"app-service", "app-gateway", "front-door", "key-vault", "apim"})
+
+# Microsoft's own tenant: its first-party service principals (Graph, Teams...)
+# are in every directory and aren't the customer's to look after.
+MICROSOFT_TENANT = "f8cdef31-a31e-4b4a-93e4-5f571e91255a"
+APP_FIELDS = "id,appId,displayName,createdDateTime,keyCredentials,passwordCredentials"
+SP_FIELDS = ("id,appId,displayName,servicePrincipalType,accountEnabled,appOwnerOrganizationId,tags,"
+             "preferredSingleSignOnMode,alternativeNames,keyCredentials,passwordCredentials")
+
+
+def _identity_credentials(item: dict[str, Any]) -> tuple[IdentityCredential, ...]:
+    """Secrets and certificates by name and end date. A SAML app's "Sign" key
+    is the private half of its "Verify" certificate: counted once."""
+    out = [IdentityCredential("secret", str(c.get("displayName") or (f"secret {c['hint']}…" if c.get("hint") else "client secret")),
+                              _iso_time(c.get("endDateTime")))
+           for c in item.get("passwordCredentials") or []]
+    out += [IdentityCredential("certificate", str(c.get("displayName") or "certificate"), _iso_time(c.get("endDateTime")))
+            for c in item.get("keyCredentials") or [] if c.get("usage") != "Sign"]
+    return tuple(out)
+
+
+SSO_MODE = {"saml": "SAML single sign-on", "password": "password single sign-on", "oidc": "OpenID Connect single sign-on"}
+
+
+def _managed_identity(sp: dict[str, Any]) -> FoundIdentity:
+    names = [str(n) for n in sp.get("alternativeNames") or []]
+    user_assigned = any(n.lower() == "isexplicit=true" for n in names)
+    resource = next((n for n in names if n.lower().startswith("/subscriptions/")), None)
+    return FoundIdentity(
+        kind="managed-identity", object_id=str(sp.get("id")), name=str(sp.get("displayName") or sp.get("appId") or ""),
+        service="entra-identities", app_id=sp.get("appId"), enabled=sp.get("accountEnabled"),
+        detail="user-assigned" if user_assigned else "system-assigned", resource=resource,
+        # Azure creates and rotates a managed identity's credentials itself.
+    )
 
 
 def _key_credentials(

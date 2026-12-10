@@ -38,7 +38,7 @@ PROVIDER_LABEL: dict[str, str] = {"azure": "Azure", "aws": "AWS", "gcp": "Google
 
 # Services each provider's collector reads (the spec's connectors table).
 SERVICES: dict[str, tuple[str, ...]] = {
-    "azure": ("app-service", "app-gateway", "front-door", "key-vault", "entra-sso", "apim"),
+    "azure": ("app-service", "app-gateway", "front-door", "key-vault", "entra-sso", "apim", "entra-identities"),
     "aws": ("acm", "elb", "cloudfront", "api-gateway", "iam"),
     "gcp": ("compute-ssl", "certificate-manager", "https-proxies"),
 }
@@ -215,11 +215,42 @@ class FoundCredential:
     account: str | None = None
 
 
+IdentityKind = Literal["app-registration", "enterprise-app", "managed-identity"]
+
+
+@dataclass(frozen=True, slots=True)
+class IdentityCredential:
+    """One credential of an identity: its kind, name and end date only."""
+
+    credential_type: Literal["secret", "certificate"]
+    name: str
+    expires_at: datetime | None
+
+
+@dataclass(frozen=True, slots=True)
+class FoundIdentity:
+    """A machine identity in the directory (an app registration, enterprise
+    app or managed identity) and its credentials' end dates, never values."""
+
+    kind: IdentityKind
+    object_id: str
+    name: str
+    service: str
+    app_id: str | None = None
+    created_at: datetime | None = None
+    enabled: bool | None = None
+    owners: int | None = None  # None: not known
+    detail: str | None = None  # "user-assigned", "system-assigned", "SAML single sign-on"
+    resource: str | None = None  # a managed identity's Azure resource
+    credentials: tuple[IdentityCredential, ...] = ()
+
+
 @dataclass(slots=True)
 class CollectResult:
     services: list[ServiceResult] = field(default_factory=list)
     certificates: list[FoundCertificate] = field(default_factory=list)
     credentials: list[FoundCredential] = field(default_factory=list)
+    identities: list[FoundIdentity] = field(default_factory=list)
 
 
 class CollectorAuthError(Exception):

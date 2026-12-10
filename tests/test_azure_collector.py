@@ -75,6 +75,29 @@ APIM_BACKEND, _ = make_cert("backend client", issuer=(CA.subject, CA_KEY))
 APIM_ID = f"/subscriptions/{SUB}/resourceGroups/rg/providers/Microsoft.ApiManagement/service/apim1"
 PRIVATE_THUMB = "C0FFEE" + "00" * 17  # served nowhere we can reach
 EXP = 1830297600  # 2028-01-01 UTC, as Key Vault gives it (seconds)
+MS_TENANT = "f8cdef31-a31e-4b4a-93e4-5f571e91255a"
+# Every service principal in the directory, as the identities reader lists them.
+IDENTITY_SPS = [
+    {"id": "sp1", "appId": "aaaa-saml", "displayName": "Payroll SAML", "servicePrincipalType": "Application",
+     "accountEnabled": True, "appOwnerOrganizationId": "11111111-2222-3333-4444-555555555555",
+     "tags": ["WindowsAzureActiveDirectoryIntegratedApp"], "preferredSingleSignOnMode": "saml",
+     "keyCredentials": [
+         {"keyId": "k1", "usage": "Verify", "type": "AsymmetricX509Cert", "displayName": "CN=Payroll", "endDateTime": "2026-12-20T00:00:00Z"},
+         {"keyId": "k2", "usage": "Sign", "type": "AsymmetricX509Cert", "displayName": "CN=Payroll", "endDateTime": "2026-12-20T00:00:00Z"},
+     ], "passwordCredentials": []},
+    # The service principal of app registration app1: disabled.
+    {"id": "sp-app1", "appId": "11111111-2222", "displayName": "Payments API", "servicePrincipalType": "Application",
+     "accountEnabled": False, "appOwnerOrganizationId": "11111111-2222-3333-4444-555555555555", "tags": []},
+    {"id": "sp-graph", "appId": "00000003-0000-0000-c000-000000000000", "displayName": "Microsoft Graph",
+     "servicePrincipalType": "Application", "appOwnerOrganizationId": MS_TENANT,
+     "tags": ["WindowsAzureActiveDirectoryIntegratedApp"]},
+    {"id": "mi-user", "appId": "mi-app-1", "displayName": "id-orders", "servicePrincipalType": "ManagedIdentity", "accountEnabled": True,
+     "alternativeNames": ["isExplicit=True", "/subscriptions/sub/resourcegroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-orders"],
+     "keyCredentials": [{"keyId": "m1", "usage": "Verify", "endDateTime": "2026-12-11T00:00:00Z"}]},
+    {"id": "mi-sys", "appId": "mi-app-2", "displayName": "web-prod", "servicePrincipalType": "ManagedIdentity",
+     "alternativeNames": ["isExplicit=False", "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Web/sites/web-prod"]},
+    {"id": "sp-legacy", "appId": "legacy", "displayName": "Old thing", "servicePrincipalType": "Legacy"},
+]
 CHAIN_P7 = pkcs7.serialize_certificates([CA, AGW], serialization.Encoding.DER)
 
 
@@ -113,7 +136,7 @@ class FakeAzure:
         if host == "kv1.vault.azure.net":
             return self.vault(path)
         if host == "graph.microsoft.com":
-            return self.graph(path)
+            return self.graph(path, request)
         return httpx.Response(404)
 
     def arm(self, path: str, request: httpx.Request) -> httpx.Response:
@@ -245,7 +268,10 @@ class FakeAzure:
             return httpx.Response(200, json={"id": "https://kv1.vault.azure.net/certificates/agw-kv/v1", "cer": b64(der(AGW_KV))})
         return httpx.Response(404)
 
-    def graph(self, path: str) -> httpx.Response:
+    def graph(self, path: str, request: httpx.Request | None = None) -> httpx.Response:
+        params = request.url.params if request is not None else {}
+        if path == "/v1.0/servicePrincipals" and "servicePrincipalType" in params.get("$select", ""):
+            return httpx.Response(200, json={"value": IDENTITY_SPS, "@odata.nextLink": None})
         verify = {"keyId": "k1", "type": "AsymmetricX509Cert", "usage": "Verify", "key": b64(der(SAML))}
         sign = {"keyId": "k2", "type": "AsymmetricX509Cert", "usage": "Sign", "key": None}
         encrypt = {"keyId": "k3", "type": "AsymmetricX509Cert", "usage": "Encrypt", "key": b64(der(SAML_ENC))}
@@ -256,15 +282,17 @@ class FakeAzure:
             return httpx.Response(200, json={"id": "sp1", "displayName": "Payroll SAML", "keyCredentials": [verify, encrypt, sign]})
         app_cert = {"keyId": "a1", "type": "AsymmetricX509Cert", "usage": "Verify", "key": b64(der(APP_CERT))}
         if path == "/v1.0/applications":
-            return httpx.Response(200, json={"value": [
+            owners = {"app1": [{"id": "u1"}, {"id": "u2"}], "app2": []} if params.get("$expand") else {}
+            return httpx.Response(200, json={"value": [{**a, **({"owners": owners[a["id"]]} if owners else {})} for a in [
                 {"id": "app1", "appId": "11111111-2222", "displayName": "Payments API", "keyCredentials": [{**app_cert, "key": None}],
                  "passwordCredentials": [
                      {"keyId": "p1", "displayName": "prod", "hint": "Ab1", "startDateTime": "2026-01-01T00:00:00Z",
                       "endDateTime": "2027-01-20T00:00:00Z"},
                      {"keyId": "p2", "displayName": None, "hint": "Zz9", "endDateTime": "2026-12-25T00:00:00Z"},
                  ]},
-                {"id": "app2", "appId": "33333333-4444", "displayName": "No credentials", "keyCredentials": [], "passwordCredentials": []},
-            ]})
+                {"id": "app2", "appId": "33333333-4444", "displayName": "No credentials", "keyCredentials": [], "passwordCredentials": [],
+                 "createdDateTime": "2025-05-01T00:00:00Z"},
+            ]]})
         if path == "/v1.0/applications/app1":
             return httpx.Response(200, json={"id": "app1", "keyCredentials": [app_cert]})
         return httpx.Response(404)
@@ -553,3 +581,42 @@ def test_arm_times_with_seven_fraction_digits() -> None:
 
     assert _iso_time("2027-03-01T00:00:00.1234567Z") == datetime(2027, 3, 1, 0, 0, 0, 123456, tzinfo=timezone.utc)
     assert _iso_time("not a time") is None
+
+
+async def test_machine_identities(collector: AzureCollector, azure: FakeAzure) -> None:
+    result = await collector.collect(config(["entra-identities"]), SECRET)
+
+    [service] = result.services
+    assert (service.service, service.status, service.count) == ("entra-identities", "ok", 5)
+    assert result.certificates == [] and result.credentials == []
+    by_id = {i.object_id: i for i in result.identities}
+    assert set(by_id) == {"sp1", "mi-user", "mi-sys", "app1", "app2"}  # not Microsoft Graph, not legacy, not app1's own principal
+    saml = by_id["sp1"]
+    assert saml.kind == "enterprise-app" and saml.detail == "SAML single sign-on" and saml.enabled is True
+    assert [(c.credential_type, c.expires_at) for c in saml.credentials] == [
+        ("certificate", datetime(2026, 12, 20, tzinfo=timezone.utc))]  # Sign half not counted twice
+    payments = by_id["app1"]
+    assert payments.kind == "app-registration" and payments.owners == 2 and payments.enabled is False
+    assert sorted(c.credential_type for c in payments.credentials) == ["certificate", "secret", "secret"]
+    assert {c.name for c in payments.credentials} >= {"prod", "secret Zz9…"}
+    empty = by_id["app2"]
+    assert empty.owners == 0 and empty.credentials == () and empty.created_at == datetime(2025, 5, 1, tzinfo=timezone.utc)
+    user = by_id["mi-user"]
+    assert user.kind == "managed-identity" and user.detail == "user-assigned" and user.credentials == ()
+    assert user.resource.endswith("/userAssignedIdentities/id-orders")
+    assert by_id["mi-sys"].detail == "system-assigned" and by_id["mi-sys"].resource.endswith("/sites/web-prod")
+    # Graph only: no Azure Resource Manager sign-in or subscription list needed.
+    scopes = {parse_qs(r.content.decode())["scope"][0] for r in azure.requests if r.method == "POST"}
+    assert scopes == {"https://graph.microsoft.com/.default"}
+
+
+async def test_machine_identities_test_mode(collector: AzureCollector, azure: FakeAzure) -> None:
+    [result] = await collector.test(config(["entra-identities"]), SECRET)
+    assert (result.service, result.status) == ("entra-identities", "ok")
+    assert not any(r.url.path == "/v1.0/applications" for r in azure.requests)
+
+
+async def test_machine_identities_denied(collector: AzureCollector, azure: FakeAzure) -> None:
+    azure.denied_hosts = {"graph.microsoft.com"}
+    result = await collector.collect(config(["entra-identities"]), SECRET)
+    assert result.services[0].status == "denied" and result.identities == []

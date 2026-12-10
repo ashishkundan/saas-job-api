@@ -44,6 +44,7 @@ from ..cloud_connectors import (
 from ..config import Settings
 from ..errors import BadRequestError, ConflictError, NotConfiguredError, NotFoundError, TooManyRequestsError, UpstreamError
 from ..identity import AdminRole
+from ..identity_store import IdentityStoreBase
 from ..jwt_tokens import TokenClaims
 from ..models.cloud_connectors import (
     ConnectorCreateRequest,
@@ -81,6 +82,10 @@ def get_secret_store(request: Request) -> SecretStoreBase | None:
 
 def get_collectors(request: Request) -> dict[str, CloudCollector]:
     return getattr(request.app.state, "cloud_collectors", None) or {}
+
+
+def get_identity_store(request: Request) -> IdentityStoreBase | None:
+    return getattr(request.app.state, "identity_store", None)
 
 
 def get_target_store(request: Request) -> TargetStoreBase:
@@ -447,9 +452,11 @@ async def delete_connector(
     job_store: JobStoreBase = Depends(get_job_store),
     audit_store: AuditLogStoreBase = Depends(get_audit_store),
     clock: Clock = Depends(get_clock),
+    identity_store: IdentityStoreBase | None = Depends(get_identity_store),
     claims: TokenClaims = Depends(require_any_role(*_WRITE_ROLES)),
 ) -> dict[str, str | int]:
-    """Delete the connector, its target, schedule, waiting jobs and Key Vault secret. Past history stays."""
+    """Delete the connector, its target, schedule, waiting jobs, Key Vault secret and
+    found machine identities. Past history stays."""
     await _require_tenant(tenant_store, claims, tenant_id)
     connector = await _connector(connector_store, tenant_id, connector_id)
     if connector.secret_ref is not None:
@@ -459,6 +466,8 @@ async def delete_connector(
             # Keep the connector so the delete can be retried: never leave a secret without its owner.
             raise UpstreamError("The stored credentials couldn't be removed. Try again in a minute.") from None
     now = clock.now()
+    if identity_store is not None:
+        await identity_store.delete_for_connector(tenant_id, connector_id)
     await connector_store.delete(tenant_id, connector_id)
     await target_store.delete(tenant_id, connector.target_id)
     removed = await schedule_store.delete_for_target(tenant_id, connector.target_id)
