@@ -229,6 +229,30 @@ class FakeAzure:
                 {"id": f"{APIM_ID}/certificates/uploaded", "name": "uploaded", "properties": {
                     "subject": "CN=partner mTLS", "thumbprint": "bb" * 20, "expirationDate": "2026-12-20T00:00:00Z"}},
             ]})
+        if path == f"{APIM_ID}/namedValues":
+            return httpx.Response(200, json={"value": [
+                {"id": f"{APIM_ID}/namedValues/db", "name": "db", "properties": {
+                    "displayName": "db-password", "secret": True,
+                    "keyVault": {"secretIdentifier": "https://KV1.vault.azure.net/secrets/API-Token"}}},  # case differs
+                {"id": f"{APIM_ID}/namedValues/pinned", "name": "pinned", "properties": {
+                    "displayName": "partner-key", "secret": True,
+                    "keyVault": {"secretIdentifier": "https://kv1.vault.azure.net/secrets/rotating/v2"}}},
+                {"id": f"{APIM_ID}/namedValues/elsewhere", "name": "elsewhere", "properties": {
+                    "displayName": "other", "secret": True,
+                    "keyVault": {"secretIdentifier": "https://kv2.vault.azure.net/secrets/x"}}},  # vault closed to us
+                {"id": f"{APIM_ID}/namedValues/plain", "name": "plain", "properties": {"displayName": "plain", "secret": True}},
+                {"id": f"{APIM_ID}/namedValues/url", "name": "url", "properties": {"displayName": "base-url", "secret": False}},
+            ]})
+        if path == f"{APIM_ID}/subscriptions":
+            return httpx.Response(200, json={"value": [
+                {"id": f"{APIM_ID}/subscriptions/master", "name": "master", "properties": {"displayName": "Built-in all-access"}},
+                {"id": f"{APIM_ID}/subscriptions/partner", "name": "partner", "properties": {
+                    "displayName": "Partner A", "state": "active", "createdDate": "2026-01-01T00:00:00Z",
+                    "expirationDate": "2027-01-31T00:00:00Z", "primaryKey": None}},
+                {"id": f"{APIM_ID}/subscriptions/open", "name": "open", "properties": {"displayName": "Mobile app", "state": "active"}},
+                {"id": f"{APIM_ID}/subscriptions/gone", "name": "gone", "properties": {
+                    "displayName": "Old", "state": "cancelled", "expirationDate": "2026-01-01T00:00:00Z"}},
+            ]})
         if path == f"{base}/providers/Microsoft.Network/frontDoors":
             return httpx.Response(200, json={"value": []})
         if path == f"{base}/resources":
@@ -237,8 +261,14 @@ class FakeAzure:
         return httpx.Response(404)
 
     def vault(self, path: str) -> httpx.Response:
-        # The secrets LIST has no values; a single secret's GET would return one.
-        assert not path.startswith("/secrets/"), "the collector must never read a Key Vault secret's value"
+        # The secrets LIST and a secret's VERSIONS list have no values; a single secret's GET would return one.
+        assert not path.startswith("/secrets/") or path.endswith("/versions"), "the collector must never read a Key Vault secret's value"
+        if path == "/secrets/rotating/versions":
+            base = "https://kv1.vault.azure.net/secrets/rotating"
+            return httpx.Response(200, json={"value": [
+                {"id": f"{base}/v1", "attributes": {"enabled": True, "exp": EXP - 86400}},
+                {"id": f"{base}/v2", "attributes": {"enabled": True, "exp": EXP + 86400}},
+            ]})
         if path == "/secrets":
             base = "https://kv1.vault.azure.net/secrets"
             return httpx.Response(200, json={"value": [
@@ -543,8 +573,8 @@ async def test_api_management_certificates(collector: AzureCollector, azure: Fak
     result = await collector.collect(config(["apim"]), SECRET)
 
     [service] = result.services
-    assert (service.service, service.status, service.count) == ("apim", "ok", 6)
-    assert service.message == "1 certificate without a thumbprint or expiry date (not listed)"
+    assert (service.service, service.count) == ("apim", 9)  # 6 certificates + 3 API secrets
+    assert "1 certificate without a thumbprint or expiry date (not listed)" in service.message
     by_name = {c.name: c for c in result.certificates}
     assert "apim1 (apim1.azure-api.net)" not in by_name  # Azure's own
     gateway = by_name["apim1 (api.contoso.example)"]
@@ -559,8 +589,45 @@ async def test_api_management_certificates(collector: AzureCollector, azure: Fak
     root = by_name["apim1 CA certificate (Root)"]
     assert root.der is None and root.valid_to == datetime(2030, 1, 1, tzinfo=timezone.utc)
     assert by_name["apim1 backend certificate uploaded"].thumbprint == "bb" * 20
-    # Never a secret's value: Key Vault through the certificates API only.
-    assert not any(r.url.host.endswith(".vault.azure.net") and r.url.path.startswith("/secrets/") for r in azure.requests)
+    # Never a secret's value: Key Vault through the certificates API and secret lists only.
+    assert not any(r.url.host.endswith(".vault.azure.net") and r.url.path.startswith("/secrets/")
+                   and not r.url.path.endswith("/versions") for r in azure.requests)
+
+
+async def test_api_management_api_secrets(collector: AzureCollector, azure: FakeAzure) -> None:
+    result = await collector.collect(config(["apim"]), SECRET)
+
+    [service] = result.services
+    assert service.status == "partial"  # one named value's vault was closed to us
+    assert "1 named value from Key Vault whose vault couldn't be read" in service.message
+    assert "1 named value stored in API Management itself (no expiry date; not listed)" in service.message
+    assert "1 subscription or Key Vault secret without an expiry date (not listed)" in service.message
+    found = {c.name: c for c in result.credentials}
+    assert set(found) == {"api-token", "rotating", "Partner A"}
+    # A Key Vault-backed named value is that vault secret, keyed by it, placed in API Management.
+    token = found["api-token"]
+    assert (token.credential_type, token.owner, token.service) == ("key-vault-secret", "kv1", "apim")
+    assert token.key_id == "https://kv1.vault.azure.net/secrets/api-token"  # as the Key Vault reader keys it
+    assert token.resource_id == f"{APIM_ID}/namedValues/db" and token.place == "apim1 named value db-password"
+    assert token.valid_to == datetime(2028, 1, 1, tzinfo=timezone.utc)
+    # Pinned to a version: that version's expiry.
+    assert found["rotating"].valid_to == datetime.fromtimestamp(EXP + 86400, tz=timezone.utc)
+    assert found["rotating"].key_id == "https://kv1.vault.azure.net/secrets/rotating"
+    partner = found["Partner A"]
+    assert (partner.credential_type, partner.owner) == ("apim-subscription", "apim1")
+    assert partner.valid_to == datetime(2027, 1, 31, tzinfo=timezone.utc)
+    assert partner.valid_from == datetime(2026, 1, 1, tzinfo=timezone.utc)
+    # Never a value or a key: lists only.
+    assert not any(r.url.path.endswith(("/listSecrets", "/listValue")) for r in azure.requests)
+
+
+async def test_api_management_secrets_refused_keep_the_certificates(collector: AzureCollector, azure: FakeAzure) -> None:
+    azure.denied_paths.add(f"{APIM_ID}/subscriptions")
+    result = await collector.collect(config(["apim"]), SECRET)
+
+    [service] = result.services
+    assert service.status == "partial" and "named values or subscriptions not read" in service.message
+    assert len(result.certificates) == 6 and not result.credentials
 
 
 async def test_api_management_test_lists_services_only(collector: AzureCollector, azure: FakeAzure) -> None:

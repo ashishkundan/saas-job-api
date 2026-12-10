@@ -131,7 +131,7 @@ def credential_record(credential: FoundCredential, now: datetime) -> dict[str, A
     """An expiring credential that isn't a certificate, as an inventory record:
     its name as the subject and its app or vault as the issuer. With no
     certificate to fingerprint, the key is its type and where it lives."""
-    key = hashlib.sha256(f"{credential.credential_type}|{credential.resource_id}".encode()).hexdigest()
+    key = hashlib.sha256(f"{credential.credential_type}|{credential.key_id or credential.resource_id}".encode()).hexdigest()
     return {
         "subject": credential.name,
         "issuer": credential.owner or "",
@@ -358,7 +358,7 @@ class CloudScanner:
             record["location"] = {
                 "provider": connector.provider, "account": credential.account or account_label(connector),
                 "region": credential.region, "service": credential.service, "resourceId": credential.resource_id,
-                "name": credential.owner, "credentialType": credential.credential_type,
+                "name": credential.place or credential.owner, "credentialType": credential.credential_type,
             }
             records.append(record)
         steps.append({

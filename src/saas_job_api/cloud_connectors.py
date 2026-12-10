@@ -31,7 +31,7 @@ ConnectorStatus = Literal["untested", "ok", "partial", "failing"]
 ServiceStatus = Literal["ok", "partial", "denied", "error"]
 # Credentials that expire but aren't certificates (no public certificate to
 # fingerprint): read by name and expiry date only, never their values.
-CredentialType = Literal["client-secret", "key-vault-secret", "key-vault-key"]
+CredentialType = Literal["client-secret", "key-vault-secret", "key-vault-key", "apim-subscription"]
 
 PLUGIN_REF: dict[str, str] = {"azure": "cloud-azure", "aws": "cloud-aws", "gcp": "cloud-gcp"}
 PROVIDER_LABEL: dict[str, str] = {"azure": "Azure", "aws": "AWS", "gcp": "Google Cloud"}
@@ -213,6 +213,11 @@ class FoundCredential:
     valid_from: datetime | None = None
     region: str | None = None
     account: str | None = None
+    # What makes it the same credential elsewhere: a Key Vault secret used by
+    # API Management is keyed by the vault secret, so both places group.
+    key_id: str | None = None
+    # The place's name when it isn't the owner ("API Management apim-x named value db").
+    place: str | None = None
 
 
 IdentityKind = Literal["app-registration", "enterprise-app", "managed-identity"]

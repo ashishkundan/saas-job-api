@@ -33,7 +33,12 @@ registration (client ID + secret) the customer gave read-only access:
                and backend client certificates. Public part from Key Vault
                or the served site when there is one; otherwise the subject,
                thumbprint and expiry ARM gives (no public part). Azure's own
-               *.azure-api.net certificates are Microsoft's and skipped
+               *.azure-api.net certificates are Microsoft's and skipped.
+               Also its API secrets: Key Vault-backed named values (the
+               vault secret's name and expiry, from the vault's lists) and
+               subscriptions that have an expiry date. Plain named values
+               and subscriptions without one are only counted; values and
+               subscription keys are never read
 
 Only read calls are made. Private keys and secret values are never
 requested: Key Vault certificates are read through the certificates API,
@@ -492,9 +497,11 @@ class AzureCollector(CloudCollector):
                             der=der, service="front-door", resource_id=resource_id, region=region, account=sub, name=host))
         return found
 
-    async def _apim(self, session: _Session, subscriptions: list[str], config: dict[str, Any]) -> list[FoundCertificate]:
-        found: list[FoundCertificate] = []
+    async def _apim(self, session: _Session, subscriptions: list[str], config: dict[str, Any]) -> list[FoundCertificate | FoundCredential]:
+        found: list[FoundCertificate | FoundCredential] = []
         unreadable = 0
+        counts = _ApimSecrets()
+        vault_lists: dict[str, list[dict[str, Any]] | None] = {}  # vault -> its secrets list (None: refused)
         for sub in subscriptions if config["_full"] else subscriptions[:1]:
             services = await _list_resources(session, sub, "Microsoft.ApiManagement/service", APIM_API)
             if not config["_full"]:
@@ -539,10 +546,98 @@ class AzureCollector(CloudCollector):
                     secret_id = str((cprops.get("keyVault") or {}).get("secretIdentifier") or "")
                     der = await self._vault_certificate(session, secret_id) if secret_id else None
                     add(der, cprops, str(cert.get("id") or ""), f"{label} backend certificate {cert.get('name') or ''}".strip())
+                secrets_seen = await self._apim_secrets(session, service_id, label, region, sub, vault_lists)
+                found.extend(secrets_seen.found)
+                counts.add(secrets_seen)
+        if counts.plain:
+            config["_notes"].append(
+                f"{counts.plain} named value{'s' if counts.plain != 1 else ''} stored in API Management itself (no expiry date; not listed)")
+        if counts.no_expiry:
+            config["_notes"].append(
+                f"{counts.no_expiry} subscription{'s' if counts.no_expiry != 1 else ''} or Key Vault secret{'s' if counts.no_expiry != 1 else ''} "
+                "without an expiry date (not listed)")
+        if counts.closed:
+            config["_partly"].append(
+                f"{counts.closed} named value{'s' if counts.closed != 1 else ''} from Key Vault whose vault couldn't be read: "
+                "give the app the Key Vault Reader role on that vault")
+        if counts.refused:
+            config["_partly"].append("named values or subscriptions not read: give the app Reader on the API Management service")
         if unreadable:
             config["_notes"].append(
                 f"{unreadable} certificate{'s' if unreadable != 1 else ''} without a thumbprint or expiry date (not listed)")
         return found
+
+    async def _apim_secrets(
+        self, session: _Session, service_id: str, label: str, region: str | None, sub: str,
+        vault_lists: dict[str, list[dict[str, Any]] | None],
+    ) -> "_ApimSecrets":
+        """One API Management service's API secrets: Key Vault-backed named
+        values and subscriptions with an expiry date. Never their values or keys."""
+        seen = _ApimSecrets()
+        try:
+            named = await session.pages(f"{ARM}{service_id}/namedValues", ARM_SCOPE, {"api-version": APIM_API})
+            subs = await session.pages(f"{ARM}{service_id}/subscriptions", ARM_SCOPE, {"api-version": APIM_API})
+        except (_Denied, _Failed):
+            seen.refused += 1
+            return seen
+        for item in named:
+            props = item.get("properties") or {}
+            secret_id = str((props.get("keyVault") or {}).get("secretIdentifier") or "")
+            if not secret_id:
+                if props.get("secret"):
+                    seen.plain += 1
+                continue
+            vault_secret = await self._vault_secret(session, secret_id, vault_lists)
+            if vault_secret is None:
+                seen.closed += 1
+                continue
+            item_id, vault, attributes = vault_secret
+            expires = _epoch(attributes.get("exp"))
+            if expires is None:
+                seen.no_expiry += 1
+                continue
+            display = str(props.get("displayName") or item.get("name") or "")
+            seen.found.append(FoundCredential(
+                credential_type="key-vault-secret", name=item_id.rstrip("/").rsplit("/", 1)[-1], owner=vault,
+                valid_to=expires, valid_from=_epoch(attributes.get("nbf")) or _epoch(attributes.get("created")),
+                service="apim", resource_id=str(item.get("id") or ""), region=region, account=sub,
+                key_id=item_id, place=f"{label} named value {display}".strip()))
+        for item in subs:
+            props = item.get("properties") or {}
+            if item.get("name") == "master" or str(props.get("state") or "").lower() in ("cancelled", "rejected"):
+                continue  # the built-in all-access subscription, or one never in use
+            expires = _iso_time(props.get("expirationDate"))
+            if expires is None:
+                seen.no_expiry += 1
+                continue
+            seen.found.append(FoundCredential(
+                credential_type="apim-subscription", name=str(props.get("displayName") or item.get("name") or ""),
+                owner=label, valid_to=expires, valid_from=_iso_time(props.get("startDate")) or _iso_time(props.get("createdDate")),
+                service="apim", resource_id=str(item.get("id") or ""), region=region, account=sub))
+        return seen
+
+    async def _vault_secret(
+        self, session: _Session, secret_id: str, vault_lists: dict[str, list[dict[str, Any]] | None],
+    ) -> tuple[str, str, dict[str, Any]] | None:
+        """A vault secret's id (without version, as the vault lists it), vault
+        name and attributes, from the vault's lists: never its value."""
+        match = _VAULT_SECRET.match(secret_id)
+        if match is None:
+            return None
+        vault, name, version = match.group(1).lower(), match.group(2).lower(), (match.group(3) or "").lower()
+        base = f"https://{vault}.vault.azure.net"
+        try:
+            if version:  # pinned to one version: its own dates
+                items = await session.pages(f"{base}/secrets/{name}/versions", VAULT_SCOPE, {"api-version": VAULT_API})
+                hit = next((i for i in items if str(i.get("id") or "").rstrip("/").rsplit("/", 1)[-1].lower() == version), None)
+                return (str(hit["id"]).rstrip("/").rsplit("/", 1)[0], vault, hit.get("attributes") or {}) if hit else None
+            if vault not in vault_lists:
+                vault_lists[vault] = await session.pages(f"{base}/secrets", VAULT_SCOPE, {"api-version": VAULT_API})
+        except (_Denied, _Failed):
+            vault_lists.setdefault(vault, None)
+            return None
+        hit = next((i for i in vault_lists[vault] or [] if str(i.get("id") or "").rstrip("/").rsplit("/", 1)[-1].lower() == name), None)
+        return (str(hit["id"]).rstrip("/"), vault, hit.get("attributes") or {}) if hit else None
 
     async def _identities(self, session: _Session, subscriptions: list[str], config: dict[str, Any]) -> list[FoundIdentity]:
         if not config["_full"]:
@@ -749,6 +844,26 @@ def _key_credentials(
                 der=der, service="entra-sso", resource_id=f"{owner_path}/keyCredentials/{credential.get('keyId')}",
                 region=None, account=directory, name=f"{owner_name} ({role})" if owner_name else role))
     return found
+
+
+_VAULT_SECRET = re.compile(r"^https://([a-z0-9-]+)\.vault\.azure\.net/secrets/([^/?#]+)(?:/([^/?#]+))?/?(?:[?#].*)?$", re.I)
+
+
+@dataclass
+class _ApimSecrets:
+    """API secrets found in API Management, and what was only counted."""
+
+    found: list[FoundCredential] = field(default_factory=list)
+    plain: int = 0  # named values stored in API Management (no expiry)
+    no_expiry: int = 0  # subscriptions or vault secrets without an expiry date
+    closed: int = 0  # Key Vault-backed named values whose vault couldn't be read
+    refused: int = 0  # services whose named values or subscriptions were refused
+
+    def add(self, other: "_ApimSecrets") -> None:
+        self.plain += other.plain
+        self.no_expiry += other.no_expiry
+        self.closed += other.closed
+        self.refused += other.refused
 
 
 def _epoch(value: Any) -> datetime | None:
