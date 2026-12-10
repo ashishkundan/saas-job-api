@@ -38,7 +38,7 @@ PROVIDER_LABEL: dict[str, str] = {"azure": "Azure", "aws": "AWS", "gcp": "Google
 
 # Services each provider's collector reads (the spec's connectors table).
 SERVICES: dict[str, tuple[str, ...]] = {
-    "azure": ("app-service", "app-gateway", "front-door", "key-vault", "entra-sso"),
+    "azure": ("app-service", "app-gateway", "front-door", "key-vault", "entra-sso", "apim"),
     "aws": ("acm", "elb", "cloudfront", "api-gateway", "iam"),
     "gcp": ("compute-ssl", "certificate-manager", "https-proxies"),
 }
@@ -181,14 +181,22 @@ class ServiceResult:
 
 @dataclass(frozen=True, slots=True)
 class FoundCertificate:
-    """One certificate the provider holds, public part only (DER), and where."""
+    """One certificate the provider holds, public part only (DER), and where.
 
-    der: bytes
+    Some services (API Management) only say a certificate's subject, SHA-1
+    thumbprint and expiry. Then der is None and those fields are set; the
+    thumbprint is its key, so it matches the same certificate seen elsewhere
+    by SHA-1 (a Windows gateway)."""
+
+    der: bytes | None
     service: str
     resource_id: str
     region: str | None = None
     account: str | None = None
     name: str | None = None
+    subject: str | None = None
+    thumbprint: str | None = None  # SHA-1, hex
+    valid_to: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

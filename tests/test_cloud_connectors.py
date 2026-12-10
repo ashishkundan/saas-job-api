@@ -445,3 +445,25 @@ async def test_a_partly_readable_service_in_a_test(app, client, cust, collector)
     fresh = await client.post(f"{BASE}/test", headers=cust, json={"provider": "azure", "config": AZURE, "secret": SECRET})
     assert fresh.status_code == 200, fresh.text
     assert [s["status"] for s in fresh.json()["services"]] == ["ok", "partial"]
+
+
+async def test_a_described_certificate_is_keyed_by_its_thumbprint(app, client, cust, collector, clock) -> None:
+    # API Management may only describe a certificate: subject, SHA-1 thumbprint, expiry.
+    from datetime import timedelta
+
+    collector.certificates = [
+        FoundCertificate(None, "app-service", "/apim1/hostnameConfigurations/mgmt.internal.example", account="s1",
+                         name="apim1 (mgmt.internal.example)", subject="CN=mgmt.internal.example",
+                         thumbprint="C0:FF:EE" + ":00" * 17, valid_to=clock.now() + timedelta(days=10)),
+        FoundCertificate(None, "app-service", "/apim1/caCertificates/", account="s1", subject="CN=no thumbprint"),
+    ]
+    await _create(client, cust)
+    await _tick(app)
+    assert await _scanner(app).run_once() == 1
+
+    [item] = (await client.get(CERTS, headers=cust)).json()
+    assert item["fingerprint"] == "c0ffee" + "00" * 17 and item["subject"] == "CN=mgmt.internal.example"
+    assert item["status"] == "expiring" and item["kind"] == "certificate"
+    assert item["locations"][0]["cloud"]["name"] == "apim1 (mgmt.internal.example)"
+    [job] = [j for j in await app.state.store.list_all() if j.run_steps]
+    assert job.run_steps[-1]["records"] == 1 and job.run_steps[-1]["unreadable"] == 1
