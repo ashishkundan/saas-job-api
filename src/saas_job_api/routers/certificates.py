@@ -167,9 +167,11 @@ def build_inventory(
                 lastSeenAt=added.updated_at,
             )
         valid_to = fields["validTo"]
+        kind = next((str(r.location.get("credentialType")) for r in group if r.location and r.location.get("credentialType")), "certificate")
         items.append(
             CertificateItem(
                 **fields,
+                kind=kind,
                 daysLeft=_days_left(valid_to, now),
                 status=_status(valid_to, now),
                 locations=locations,
@@ -197,11 +199,11 @@ def _track_renewals(items: list[CertificateItem]) -> None:
     places are split into those with only the old one and those with both."""
     by_name: dict[str, list[CertificateItem]] = {}
     for item in items:
-        name = _match_name(item.subject)
+        name = _match_name(item.subject) if item.kind == "certificate" else ""
         if name:
             by_name.setdefault(name, []).append(item)
     for old in items:
-        if old.status == "valid":
+        if old.status == "valid" or old.kind != "certificate":
             continue
         newer = [
             n for n in by_name.get(_match_name(old.subject), [])

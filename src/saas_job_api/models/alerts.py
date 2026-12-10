@@ -29,6 +29,8 @@ class AlertCertificate(BaseModel):
     valid_to: datetime = Field(alias="validTo")
     days_left: int = Field(alias="daysLeft")
     locations: list[CertificateLocation]
+    # "certificate", or a client secret / Key Vault secret / key.
+    kind: str = "certificate"
     # Renewed already: the alert stays open while the old one is still found.
     renewal: RenewalInfo | None = None
 
