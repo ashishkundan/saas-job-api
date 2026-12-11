@@ -449,3 +449,40 @@ async def test_a_failed_job_is_never_reissued_as_orphaned(client, admin_headers,
 
     assert reissued == 0
     assert await _job_state(client, admin_headers, job_id) == "FAILED"
+
+
+async def test_an_appliance_result_keeps_name_used_by_and_an_unknown_start(app, client, admin_headers, gateway_headers) -> None:
+    """Schema 1.1 (onprem-f5 / onprem-netscaler): the appliance's name for a
+    certificate and what uses it are stored as its place; validFrom may be
+    missing (F5 doesn't report it) and is stored as unknown."""
+    job_id = await _seed_claim_and_ack(client, admin_headers, gateway_headers)
+    f5_cert = {k: v for k, v in CERT.items() if k != "validFrom"} | {
+        "name": "/Common/www.crt",
+        "usedBy": ["Client SSL profile /Common/clientssl-www (virtual servers: /Common/vs_www_443)"],
+    }
+
+    resp = await client.post(
+        f"/gateway/v1/jobs/{job_id}/results",
+        json={"attemptToken": "attempt-1", "pluginId": "onprem-f5", "pluginVersion": "1.0", "certificates": [f5_cert, CERT]},
+        headers=gateway_headers,
+    )
+
+    assert resp.status_code == 200, resp.text
+    records = await app.state.inventory_store.current_by_tenant(TEST_TENANT_ID)
+    appliance = next(r for r in records if r.location)
+    assert appliance.valid_from is None
+    assert appliance.source == "gateway"
+    assert appliance.location == {"kind": "appliance", "name": "/Common/www.crt", "usedBy": f5_cert["usedBy"]}
+    plain = next(r for r in records if not r.location)
+    assert plain.valid_from is not None  # a 1.0 certificate is stored as before
+
+
+@pytest.mark.parametrize("bad", [{"usedBy": "profile"}, {"usedBy": [""]}, {"usedBy": ["x"] * 101}, {"name": ""}, {"name": "n" * 257}])
+async def test_a_malformed_appliance_field_is_rejected(client, admin_headers, gateway_headers, bad) -> None:
+    job_id = await _seed_claim_and_ack(client, admin_headers, gateway_headers)
+    resp = await client.post(
+        f"/gateway/v1/jobs/{job_id}/results",
+        json={"attemptToken": "attempt-1", "pluginId": "onprem-f5", "pluginVersion": "1.0", "certificates": [CERT | bad]},
+        headers=gateway_headers,
+    )
+    assert resp.status_code == 400

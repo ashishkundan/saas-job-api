@@ -89,7 +89,15 @@ def _days_left(valid_to: datetime, now: datetime) -> int:
 
 
 def _resource(record: CertificateRecord) -> str | None:
-    return str(record.location.get("resourceId")) if record.source == "cloud_connector" and record.location else None
+    """What tells places on one target apart: the cloud resource, or the
+    certificate's name on an appliance."""
+    if not record.location:
+        return None
+    if record.source == "cloud_connector":
+        return str(record.location.get("resourceId"))
+    if record.location.get("kind") == "appliance" and record.location.get("name"):
+        return f"appliance:{record.location['name']}"
+    return None
 
 
 def manual_key(cert: ManualCertificate) -> str:
@@ -117,7 +125,8 @@ def build_inventory(
         seen: set[tuple[str | None, str | None]] = set()
         locations: list[CertificateLocation] = []
         for record in sorted(group, key=lambda r: (r.target_id or "", _resource(r) or "")):
-            # One place per target, or per cloud resource for a cloud connector.
+            # One place per target, per cloud resource for a cloud connector,
+            # or per certificate name on an appliance.
             place = (record.target_id, _resource(record))
             if place in seen:
                 continue
@@ -137,12 +146,15 @@ def build_inventory(
                     )
                 )
                 continue
+            appliance = record.location if record.location and record.location.get("kind") == "appliance" else None
             locations.append(
                 CertificateLocation(
                     targetId=record.target_id,
                     name=target.name if target else None,
                     host=target.host if target else None,
                     port=target.port if target else None,
+                    objectName=appliance.get("name") if appliance else None,
+                    usedBy=list(appliance.get("usedBy") or []) if appliance else None,
                 )
             )
         manual_info = None
@@ -156,7 +168,10 @@ def build_inventory(
             newest = max(group, key=lambda r: r.received_at)
             fields = dict(
                 fingerprint=newest.fingerprint, subject=newest.subject, issuer=newest.issuer,
-                serialNumber=newest.serial_number, validFrom=newest.valid_from, validTo=newest.valid_to,
+                serialNumber=newest.serial_number,
+                # An appliance may not report the start (F5); another place's scan may.
+                validFrom=newest.valid_from or next((r.valid_from for r in group if r.valid_from), None),
+                validTo=newest.valid_to,
                 lastSeenAt=newest.received_at,
             )
         else:

@@ -23,6 +23,7 @@ from ..errors import BadRequestError, NotFoundError
 from ..inventory_store_base import InventoryStoreBase
 from ..models.results import (
     ReportFailedRequest,
+    CertificateRecordRequest,
     ReportInterruptedRequest,
     SubmitResultRequest,
     SubmitResultResponse,
@@ -92,7 +93,7 @@ async def submit_result(
         target_id=job.payload.get("targetId"),
         plugin_id=body.plugin_id,
         plugin_version=body.plugin_version,
-        certificates=[c.model_dump(by_alias=True) for c in body.certificates],
+        certificates=[_stored(c) for c in body.certificates],
         received_at=now,
     )
 
@@ -214,3 +215,12 @@ async def report_interrupted(
     )
 
     return {"status": "reissued" if reissued is not None else "noop", "jobId": job_id}
+
+
+def _stored(certificate: CertificateRecordRequest) -> dict:
+    """One certificate as the inventory store takes it. An appliance reader's
+    name and "used by" become its location on that appliance."""
+    stored = certificate.model_dump(by_alias=True, exclude={"name", "used_by"})
+    if certificate.name or certificate.used_by:
+        stored["location"] = {"kind": "appliance", "name": certificate.name, "usedBy": certificate.used_by or []}
+    return stored
