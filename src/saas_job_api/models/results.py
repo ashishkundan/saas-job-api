@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 
 class CertificateRecordRequest(BaseModel):
@@ -18,9 +18,17 @@ class CertificateRecordRequest(BaseModel):
     subject: str
     issuer: str
     serial_number: str = Field(alias="serialNumber")
-    valid_from: datetime = Field(alias="validFrom")
+    # Optional from schema 1.1: appliance readers (onprem-f5) leave it out
+    # when the appliance doesn't report it; it is stored as unknown.
+    valid_from: datetime | None = Field(default=None, alias="validFrom")
     valid_to: datetime = Field(alias="validTo")
     fingerprint: str
+    # Schema 1.1, appliance readers: the appliance's own name for the
+    # certificate and what uses it there (profiles, virtual servers).
+    name: str | None = Field(default=None, min_length=1, max_length=256)
+    used_by: list[Annotated[str, StringConstraints(min_length=1, max_length=512)]] | None = Field(
+        default=None, alias="usedBy", max_length=100
+    )
 
 
 RunStepName = Literal[

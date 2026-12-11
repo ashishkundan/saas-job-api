@@ -30,13 +30,15 @@ class CertificateRecord:
     subject: str
     issuer: str
     serial_number: str
-    valid_from: datetime
+    valid_from: datetime | None  # None: the source didn't report it (e.g. F5 BIG-IP)
     valid_to: datetime
     fingerprint: str
     received_at: datetime
     # "gateway" (a gateway's scan, or a cloud website check) or
     # "cloud_connector"; for the latter, where in the cloud account it was
-    # found: provider, account, region, service, resourceId, name.
+    # found: provider, account, region, service, resourceId, name. For an
+    # appliance reader's result (gateway source): {"kind": "appliance",
+    # "name": the appliance's name for it, "usedBy": [what uses it]}.
     source: str = "gateway"
     location: dict[str, Any] | None = None
 

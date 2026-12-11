@@ -44,10 +44,12 @@ SCANNER_LABELS = {
     "tls-scanner": "TLS scanner",
     "linux-collector": "Linux collector",
     "windows-collector": "Windows collector",
+    "onprem-f5": "F5 BIG-IP",
+    "onprem-netscaler": "NetScaler",
     CLOUD: "Website check (cloud)",
     DELETED: "Deleted targets",
 }
-SCANNER_ORDER = ["tls-scanner", "linux-collector", "windows-collector", CLOUD, DELETED]
+SCANNER_ORDER = ["tls-scanner", "linux-collector", "windows-collector", "onprem-f5", "onprem-netscaler", CLOUD, DELETED]
 # Target statuses, worst first.
 TARGET_STATUSES = ("failed", "overdue", "never", "manual", "ok")
 UNHEALTHY = {"DEGRADED", "UNREACHABLE", "FAILED", "NEVER_SEEN"}

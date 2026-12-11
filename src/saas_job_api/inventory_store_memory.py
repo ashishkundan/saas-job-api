@@ -51,7 +51,7 @@ class MemoryInventoryStore(InventoryStoreBase):
                     subject=raw["subject"],
                     issuer=raw["issuer"],
                     serial_number=raw["serialNumber"],
-                    valid_from=raw["validFrom"],
+                    valid_from=raw.get("validFrom"),
                     valid_to=raw["validTo"],
                     fingerprint=raw["fingerprint"],
                     received_at=received_at,

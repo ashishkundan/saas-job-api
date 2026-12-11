@@ -220,3 +220,34 @@ async def test_not_a_renewal(app, client, viewer, clock, second_target) -> None:
     items = {i["fingerprint"]: i for i in (await client.get(URL, headers=viewer)).json()}
     assert items["a"]["renewal"] is None and items["b"]["renewal"] is None
     assert items["c"]["renewal"]["renewedBy"] == "a"  # a expires later than c, so it renews c
+
+
+async def test_appliance_certificates_are_one_place_per_name_with_what_uses_them(app, client, viewer, clock) -> None:
+    now = clock.now()
+    shared = cert("fpf5", 40, now)
+    del shared["validFrom"]  # F5 doesn't report it
+    await scan(app, TEST_TARGET_ID, [
+        shared | {"location": {"kind": "appliance", "name": "/Common/www.crt", "usedBy": ["Client SSL profile /Common/a"]}},
+        shared | {"location": {"kind": "appliance", "name": "/Common/www-copy.crt", "usedBy": []}},
+    ], now)
+
+    resp = await client.get(URL, headers=viewer)
+
+    assert resp.status_code == 200, resp.text
+    item = next(i for i in resp.json() if i["fingerprint"] == "fpf5")
+    assert item["validFrom"] is None
+    places = sorted((loc["objectName"], tuple(loc["usedBy"])) for loc in item["locations"])
+    assert places == [("/Common/www-copy.crt", ()), ("/Common/www.crt", ("Client SSL profile /Common/a",))]
+    assert all(loc["targetId"] == TEST_TARGET_ID and loc["kind"] == "gateway" for loc in item["locations"])
+
+
+async def test_a_start_date_from_another_place_fills_in_for_an_appliance(app, client, viewer, clock, second_target) -> None:
+    now = clock.now()
+    tls = cert("fpboth", 40, now)
+    f5 = {k: v for k, v in tls.items() if k != "validFrom"} | {"location": {"kind": "appliance", "name": "/Common/a.crt", "usedBy": []}}
+    await scan(app, "target-two", [tls], now - timedelta(hours=2))
+    await scan(app, TEST_TARGET_ID, [f5], now - timedelta(hours=1))  # newer, without a start date
+
+    item = next(i for i in (await client.get(URL, headers=viewer)).json() if i["fingerprint"] == "fpboth")
+
+    assert item["validFrom"] is not None

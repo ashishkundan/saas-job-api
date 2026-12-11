@@ -26,6 +26,10 @@ class CertificateLocation(BaseModel):
     kind: Literal["gateway", "manual", "cloud"] = "gateway"
     manual_id: str | None = Field(default=None, alias="manualId")
     cloud: CloudLocation | None = None
+    # Read from an appliance (F5 BIG-IP, NetScaler): the appliance's name for
+    # the certificate and what uses it there. One place per name.
+    object_name: str | None = Field(default=None, alias="objectName")
+    used_by: list[str] | None = Field(default=None, alias="usedBy")
 
 
 class CloudLocation(BaseModel):
@@ -79,7 +83,8 @@ class CertificateItem(BaseModel):
     subject: str
     issuer: str
     serial_number: str = Field(alias="serialNumber")
-    valid_from: datetime = Field(alias="validFrom")
+    # None when the source doesn't report it (F5 BIG-IP's API).
+    valid_from: datetime | None = Field(alias="validFrom")
     valid_to: datetime = Field(alias="validTo")
     # Whole days until valid_to (negative once expired).
     days_left: int = Field(alias="daysLeft")

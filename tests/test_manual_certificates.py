@@ -144,7 +144,7 @@ async def test_parse_then_save_a_chain_and_it_joins_the_inventory(app, client, c
     items = (await client.get(BASE, headers=admin)).json()
     portal = next(i for i in items if i["fingerprint"] == fp(leaf))
     assert portal["manual"]["displayName"] == "Customer portal" and portal["manual"]["method"] == "paste"
-    assert portal["locations"] == [{"targetId": None, "name": "Customer portal", "host": None, "port": None, "kind": "manual", "manualId": saved["Customer portal"]["certificateId"], "cloud": None}]
+    assert portal["locations"] == [{"targetId": None, "name": "Customer portal", "host": None, "port": None, "kind": "manual", "manualId": saved["Customer portal"]["certificateId"], "cloud": None, "objectName": None, "usedBy": None}]
 
     summary = (await client.get(f"{BASE}/summary", headers=admin)).json()
     assert summary["certificates"] == 2 and summary["expiringIn30Days"] == 1

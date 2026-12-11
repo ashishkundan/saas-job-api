@@ -37,7 +37,7 @@ class FailureCount(BaseModel):
 
 
 class HealthScanner(ScanCounts):
-    # tls-scanner, linux-collector, windows-collector, website-cloud or other.
+    # tls-scanner, linux-collector, windows-collector, onprem-f5, onprem-netscaler, website-cloud or other.
     scanner: str
     label: str
     topFailures: list[FailureCount]
