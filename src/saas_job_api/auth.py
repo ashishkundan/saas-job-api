@@ -11,6 +11,8 @@ token map without leaking state across tests.
 
 from __future__ import annotations
 
+import hmac
+
 from fastapi import Depends, Header, Request
 
 from .config import Settings, settings as default_settings
@@ -92,7 +94,8 @@ async def require_admin_token(
     request: Request,
     x_admin_token: str | None = Header(default=None),
 ) -> None:
-    if x_admin_token != get_settings(request).admin_token:
+    expected = get_settings(request).admin_token
+    if not x_admin_token or not hmac.compare_digest(x_admin_token.encode(), expected.encode()):
         raise UnauthorizedError()
 
 

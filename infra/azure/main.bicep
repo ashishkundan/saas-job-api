@@ -61,6 +61,8 @@ param corsAllowOriginRegex string = ''
 
 @description('Running cost page for platform admins: give the API identity read-only cost and resource access to this subscription.')
 param costReport bool = false
+@description('Test-only /admin/jobs, /admin/reset and /admin/faults routes (the lab test suite). DEV only; never SIT or production.')
+param devEndpoints bool = false
 
 @description('Principal id of the gateway-bundle release workflow identity (uploads bundles). Empty: none yet.')
 param bundlePublisherPrincipalId string = ''
@@ -172,6 +174,7 @@ module app 'modules/app.bicep' = {
     corsAllowOriginRegex: corsAllowOriginRegex
     bundleStorageAccount: bundles.outputs.accountName
     costSubscriptionId: costReport ? subscription().subscriptionId : ''
+    devEndpoints: devEndpoints
   }
 }
 

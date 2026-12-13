@@ -16,6 +16,9 @@ param corsAllowOriginRegex = '^https://happy-desert-0d3349800-[0-9]+\\.eastasia\
 // Running cost page for platform admins (read-only cost access for the API).
 param costReport = true
 
+// Test-only admin routes for the lab test suite (azure-lab-tests.sh). DEV only.
+param devEndpoints = true
+
 // Burstable Flexible Server capacity in australiaeast: B1ms refused since
 // 2026-11-18, B2ats_v2 on 2026-11-26 (CapacityNotAvailable). Until it is back,
 // dev runs PostgreSQL on a VM (modules/data-vm.bicep, ~AUD 17/month).
