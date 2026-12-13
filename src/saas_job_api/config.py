@@ -24,6 +24,11 @@ class Settings(BaseSettings):
     # with no tenant at all is refused on poll.
     gateway_tenants_json: str = _DEV_DEFAULT_GATEWAY_TENANTS
     admin_token: str = "dev-admin-token"
+    # The test-only /admin/jobs, /admin/reset and /admin/faults routes (seed
+    # jobs for any tenant, wipe the job queue, inject poll faults). Off unless
+    # an environment turns them on: DEV does, for the lab test suite; SIT and
+    # production never should. The plugin-repo upload keeps the admin token.
+    dev_endpoints_enabled: bool = False
     reservation_ttl_seconds: float = 60.0
     default_max_jobs: int = 20
     default_poll_after_ms: int = 2000

@@ -27,6 +27,8 @@ param pluginRepository string = 'cde-plugins'
 param bundleStorageAccount string = ''
 @description('Subscription whose costs the running cost page shows (modules/cost-access.bicep). Empty: the page answers 503.')
 param costSubscriptionId string = ''
+@description('Test-only admin routes (seed jobs, reset, faults). DEV only.')
+param devEndpoints bool = false
 
 var acrPull = '7f951dda-4ed3-4680-a7ca-43fe172d538d' // AcrPull (built-in)
 var acrId = resourceId(subscription().subscriptionId, acrResourceGroup, 'Microsoft.ContainerRegistry/registries', acrName)
@@ -56,6 +58,7 @@ var settings = [
   // Customer portal in the browser (empty = no CORS, as before).
   { name: 'SAAS_JOB_API_CORS_ALLOW_ORIGINS', value: corsAllowOrigins }
   { name: 'SAAS_JOB_API_CORS_ALLOW_ORIGIN_REGEX', value: corsAllowOriginRegex }
+  { name: 'SAAS_JOB_API_DEV_ENDPOINTS_ENABLED', value: devEndpoints ? 'true' : 'false' }
 ]
 
 // Gateway enrolment files (step 8b): which registry the per-customer pull

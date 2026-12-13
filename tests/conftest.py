@@ -41,6 +41,7 @@ def make_test_settings(**overrides: object) -> Settings:
         "gateway_tokens_json": json.dumps({DEV_TOKEN: DEV_GATEWAY_ID}),
         "gateway_tenants_json": json.dumps({DEV_GATEWAY_ID: TEST_TENANT_ID}),
         "admin_token": ADMIN_TOKEN,
+        "dev_endpoints_enabled": True,
         "reservation_ttl_seconds": 60.0,
         "database_url": os.environ.get("SAAS_JOB_API_TEST_DATABASE_URL"),
         # Tests that specifically exercise scheduler_tick.py enable this

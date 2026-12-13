@@ -15,6 +15,18 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 TENANT_ID_PATTERN = r"^[a-z0-9][a-z0-9_-]{2,49}$"
 TENANT_NAME_MAX = 200  # tenants.name is VARCHAR(200)
 
+# Credentials the gateway keeps for itself, next to the scan logins in the
+# same credential store. A target naming one would hand the gateway's own
+# secret to a scan plugin and so to the scanned host. The gateway refuses
+# them too; this keeps them out of the database in the first place.
+RESERVED_CREDENTIAL_REFS = frozenset({"gateway-api-token", "plugin-registry"})
+
+
+def _check_credential_ref(value: str | None) -> str | None:
+    if value is not None and value.strip().lower() in RESERVED_CREDENTIAL_REFS:
+        raise ValueError(f"credentialRef '{value}' is reserved for the gateway's own use")
+    return value
+
 
 def _clean_tenant_name(value: str) -> str:
     name = value.strip()
@@ -100,6 +112,11 @@ class TargetCreateRequest(BaseModel):
     # The one gateway that scans this target; omit = any of the customer's
     # gateways that runs its scan type.
     gateway_id: str | None = Field(default=None, alias="gatewayId", max_length=100)
+
+    @field_validator("credential_ref")
+    @classmethod
+    def _not_reserved(cls, value: str | None) -> str | None:
+        return _check_credential_ref(value)
 
 
 class WebsiteTargetCreateRequest(BaseModel):
@@ -197,6 +214,11 @@ class TargetBulkCreateRequest(BaseModel):
     plugin_version: str | None = Field(default=None, alias="pluginVersion", pattern=r"^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$")
     credential_ref: str | None = Field(default=None, alias="credentialRef")
     gateway_id: str | None = Field(default=None, alias="gatewayId", max_length=100)
+
+    @field_validator("credential_ref")
+    @classmethod
+    def _not_reserved(cls, value: str | None) -> str | None:
+        return _check_credential_ref(value)
 
     @field_validator("ports")
     @classmethod
