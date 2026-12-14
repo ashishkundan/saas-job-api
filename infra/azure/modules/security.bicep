@@ -7,6 +7,9 @@ param privateEndpointSubnetId string
 param keyVaultDnsZoneId string
 @secure()
 param databaseUrl string
+@secure()
+@description('The API\'s own login (role cv_app, data access only).')
+param appDatabaseUrl string
 
 var keyVaultSecretsUser = '4633458b-17de-408a-b874-0445c86b69e6'
 
@@ -33,6 +36,12 @@ resource databaseUrlSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
   parent: vault
   name: 'database-url'
   properties: { value: databaseUrl, contentType: 'text/plain' }
+}
+
+resource appDatabaseUrlSecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+  parent: vault
+  name: 'database-url-app'
+  properties: { value: appDatabaseUrl, contentType: 'text/plain' }
 }
 
 resource endpoint 'Microsoft.Network/privateEndpoints@2024-05-01' = {

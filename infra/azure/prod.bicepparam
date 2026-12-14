@@ -26,3 +26,5 @@ param postgresVmSshPublicKey = readEnvironmentVariable('PG_VM_SSH_PUBLIC_KEY', '
 
 param postgresAdminPassword = az.getSecret(
   '5b69e8d9-2842-44ff-99eb-55eb9836576d', 'rg-cv360-security-prod', 'kv-cv360-prod', 'postgres-admin-password')
+param postgresAppPassword = az.getSecret(
+  '5b69e8d9-2842-44ff-99eb-55eb9836576d', 'rg-cv360-security-prod', 'kv-cv360-prod', 'postgres-app-password')

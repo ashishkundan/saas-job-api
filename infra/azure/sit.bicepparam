@@ -40,3 +40,5 @@ param bundlePublisherPrincipalId = readEnvironmentVariable('BUNDLE_PUBLISHER_PRI
 // time (the vault allows template deployments), never typed.
 param postgresAdminPassword = az.getSecret(
   '5b69e8d9-2842-44ff-99eb-55eb9836576d', 'rg-cv360-security-sit', 'kv-cv360-sit', 'postgres-admin-password')
+param postgresAppPassword = az.getSecret(
+  '5b69e8d9-2842-44ff-99eb-55eb9836576d', 'rg-cv360-security-sit', 'kv-cv360-sit', 'postgres-app-password')
