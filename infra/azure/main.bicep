@@ -32,6 +32,13 @@ param postgresAdminLogin string = 'cvadmin'
 @description('PostgreSQL administrator password (from Key Vault secret postgres-admin-password, via the parameters file).')
 param postgresAdminPassword string
 
+@description('The API\'s own PostgreSQL login: data access only, set up by the migration job (saas_job_api.db_roles).')
+param postgresAppLogin string = 'cv_app'
+
+@secure()
+@description('Password of postgresAppLogin (from Key Vault secret postgres-app-password, via the parameters file).')
+param postgresAppPassword string
+
 @description('PostgreSQL compute size. Burstable B1ms was refused for capacity in australiaeast from 2026-11-18 (support case 2611180030003992), so dev uses B2ats_v2 at the same price.')
 param postgresSkuName string = 'Standard_B1ms'
 param postgresSkuTier string = 'Burstable'
@@ -130,6 +137,7 @@ module security 'modules/security.bicep' = {
     privateEndpointSubnetId: network.outputs.privateEndpointSubnetId
     keyVaultDnsZoneId: network.outputs.keyVaultDnsZoneId
     databaseUrl: 'postgresql://${postgresAdminLogin}:${uriComponent(postgresAdminPassword)}@${postgresHost}:5432/saas?sslmode=require'
+    appDatabaseUrl: 'postgresql://${postgresAppLogin}:${uriComponent(postgresAppPassword)}@${postgresHost}:5432/saas?sslmode=require'
   }
 }
 

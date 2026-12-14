@@ -35,7 +35,9 @@ var acrId = resourceId(subscription().subscriptionId, acrResourceGroup, 'Microso
 
 // Key Vault secret name -> container app secret name / environment variable.
 var vaultSecrets = [
-  { name: 'database-url', env: 'SAAS_JOB_API_DATABASE_URL' }
+  // The API's own login: data access only (saas_job_api.db_roles). The
+  // administrator URL (database-url) is for the migration and SQL jobs.
+  { name: 'database-url-app', env: 'SAAS_JOB_API_DATABASE_URL' }
   { name: 'admin-token', env: 'SAAS_JOB_API_ADMIN_TOKEN' }
   { name: 'jwt-secret', env: 'SAAS_JOB_API_JWT_SECRET' }
   // First platform_admin login, seeded at startup if the user doesn't exist.
@@ -167,16 +169,24 @@ resource migrate 'Microsoft.App/jobs@2024-03-01' = {
       replicaRetryLimit: 0
       manualTriggerConfig: { parallelism: 1, replicaCompletionCount: 1 }
       registries: registries
-      secrets: [{ name: 'database-url', keyVaultUrl: '${keyVaultUri}secrets/database-url', identity: identityId }]
+      secrets: [
+        { name: 'database-url', keyVaultUrl: '${keyVaultUri}secrets/database-url', identity: identityId }
+        { name: 'database-url-app', keyVaultUrl: '${keyVaultUri}secrets/database-url-app', identity: identityId }
+      ]
     }
     template: {
       containers: [
         {
           name: 'migrate'
           image: apiImage
-          command: ['alembic', 'upgrade', 'head']
+          // Migrate as the administrator, then (re)grant the API's own role:
+          // new tables included, password from database-url-app.
+          command: ['sh', '-c', 'alembic upgrade head && python -m saas_job_api.db_roles']
           resources: { cpu: json('0.25'), memory: '0.5Gi' }
-          env: [{ name: 'SAAS_JOB_API_DATABASE_URL', secretRef: 'database-url' }]
+          env: [
+            { name: 'SAAS_JOB_API_DATABASE_URL', secretRef: 'database-url' }
+            { name: 'SAAS_JOB_API_APP_DATABASE_URL', secretRef: 'database-url-app' }
+          ]
         }
       ]
     }

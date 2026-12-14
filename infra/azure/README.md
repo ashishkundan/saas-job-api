@@ -72,7 +72,9 @@ The app's settings come from Key Vault references, which the container app resol
 | Key Vault secret | Environment variable | Written by |
 |---|---|---|
 | `postgres-admin-password` | (deployment only) | `bootstrap-secrets.sh` |
-| `database-url` | `SAAS_JOB_API_DATABASE_URL` | the deployment (`...?sslmode=require`) |
+| `postgres-app-password` | (deployment only) | `bootstrap-secrets.sh` |
+| `database-url` | `SAAS_JOB_API_DATABASE_URL` of the migration and SQL jobs (administrator) | the deployment (`...?sslmode=require`) |
+| `database-url-app` | `SAAS_JOB_API_DATABASE_URL` of the API, `SAAS_JOB_API_APP_DATABASE_URL` of the migration job (role `cv_app`: data access only, no schema changes; granted by `python -m saas_job_api.db_roles` after every migration) | the deployment |
 | `admin-token` | `SAAS_JOB_API_ADMIN_TOKEN` | `bootstrap-secrets.sh` |
 | `jwt-secret` | `SAAS_JOB_API_JWT_SECRET` | `bootstrap-secrets.sh` |
 | `admin-password` | `SAAS_JOB_API_BOOTSTRAP_ADMIN_PASSWORD` (user `platform-admin`) | `bootstrap-secrets.sh` |

@@ -98,7 +98,9 @@ async def empty_test_database() -> None:
         return
     import asyncpg
 
-    conn = await asyncpg.connect(url)
+    # TRUNCATE ... RESTART IDENTITY needs the table owner: in CI the tests run
+    # as the API's data-only role, so empty the tables as the administrator.
+    conn = await asyncpg.connect(os.environ.get("SAAS_JOB_API_DATABASE_URL") or url)
     try:
         tables = await conn.fetch(
             "SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'alembic_version'"

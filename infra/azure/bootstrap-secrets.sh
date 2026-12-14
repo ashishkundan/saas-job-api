@@ -8,9 +8,11 @@
 #
 #   bash infra/azure/bootstrap-secrets.sh [vault-name]
 #
-# Secrets: postgres-admin-password, admin-token, jwt-secret, admin-password,
+# Secrets: postgres-admin-password, postgres-app-password (the API's own
+# data-only login), admin-token, jwt-secret, admin-password,
 # gateway-tokens-json ({} - add gateways later), gateway-tenants-json ({}).
-# database-url is written by the Bicep deployment (it needs the server name).
+# database-url and database-url-app are written by the Bicep deployment
+# (they need the server name).
 set -euo pipefail
 VAULT=${1:-kv-cv360-dev}
 command -v az >/dev/null || { echo "Azure CLI (az) not on PATH" >&2; exit 1; }
@@ -53,6 +55,7 @@ put() {  # put <name> <python expression producing the value>
 echo "secrets in $VAULT:"
 # Letters and digits only: safe inside the database URL without escaping.
 put postgres-admin-password "''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(32))"
+put postgres-app-password "''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(32))"
 put admin-token "secrets.token_urlsafe(32)"
 put jwt-secret "secrets.token_urlsafe(48)"
 put admin-password "secrets.token_urlsafe(24)"   # login of 'platform-admin'
