@@ -110,7 +110,7 @@ async def _customer_with_everything(app, client) -> dict:
     await app.state.secret_store.set_secret("cc-tenant-gone-c1", "azure-client-secret")
     await app.state.cloud_connector_store.create(CloudConnector(
         connector_id="c1", tenant_id=tenant, provider="azure", display_name="Azure", config={},
-        secret_ref="cc-tenant-gone-c1", target_id="cloud-c1", status="active", last_tested_at=None,
+        secret_ref="cc-tenant-gone-c1", target_id="cloud-c1", status="untested", last_tested_at=None,
         last_test_result=None, created_by="gone-admin", created_at=now, updated_at=now,
     ))
     return {"tenant": tenant, "plat": plat, "cust": cust, "gw": {"Authorization": f"Bearer {gateway['apiToken']}"}}
