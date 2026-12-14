@@ -10,8 +10,9 @@ from fastapi import APIRouter, Depends, Request
 from ..audit import record_audit_event
 from ..audit_store_base import AuditLogStoreBase
 from ..auth import require_any_role, require_role, require_tenant_access, authenticated_admin_principal
-from ..errors import BadRequestError, ConflictError, NotFoundError
+from ..errors import BadRequestError, ConflictError, NotFoundError, UpstreamError
 from ..identity import AdminRole
+from ..secret_store import SecretStoreError
 from ..jwt_tokens import TokenClaims
 from ..models.tenancy import TenantCreateRequest, TenantResponse, TenantSourcesRequest, TenantUpdateRequest, TenantWantedRequest
 from ..tenancy import Tenant, new_tenant_id, normalize_sources, normalize_wanted
@@ -176,11 +177,31 @@ async def set_tenant_wanted(
 @router.delete("/{tenant_id}")
 async def delete_tenant(
     tenant_id: str,
+    request: Request,
     store: TenantStoreBase = Depends(get_tenant_store),
     audit_store: AuditLogStoreBase = Depends(get_audit_store),
     clock: Clock = Depends(get_clock),
     claims: TokenClaims = Depends(require_role(AdminRole.PLATFORM_ADMIN)),
 ) -> dict[str, str]:
+    """Delete a customer and everything it owns. Its cloud connector secrets
+    are deleted from Key Vault first: if that fails nothing is deleted, so a
+    retry can finish the job and no secret is left without an owner. Then
+    the database rows go in one transaction (tenant_store_postgres.delete):
+    users can no longer sign in and its gateways' tokens stop working."""
+    if await store.get(tenant_id) is None:
+        raise NotFoundError(f"tenant not found: {tenant_id}")
+    connector_store = getattr(request.app.state, "cloud_connector_store", None)
+    secret_store = getattr(request.app.state, "secret_store", None)
+    if connector_store is not None:
+        for connector in await connector_store.list_by_tenant(tenant_id):
+            if connector.secret_ref is None:
+                continue
+            if secret_store is None:
+                raise UpstreamError("the customer's cloud connection secrets can't be deleted here (no secret store): nothing was deleted")
+            try:
+                await secret_store.delete_secret(connector.secret_ref)
+            except SecretStoreError:
+                raise UpstreamError("couldn't delete the customer's cloud connection secrets: nothing was deleted, try again") from None
     await store.delete(tenant_id)
     await record_audit_event(
         audit_store, event_type="TENANT_DELETED", actor=claims.subject,

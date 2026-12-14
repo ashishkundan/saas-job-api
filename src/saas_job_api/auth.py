@@ -81,6 +81,9 @@ async def resolve_gateway_tenant(request: Request, gateway_id: str) -> str:
     tenant_id = registered or configured or managed
     if not tenant_id:
         raise ForbiddenError()
+    # The customer was deleted: its gateways get no more work.
+    if not await _tenant_exists(request, tenant_id):
+        raise ForbiddenError()
     return tenant_id
 
 
@@ -152,7 +155,17 @@ async def _verified_admin_claims(
                 raise UnauthorizedError()
             if principal.must_change_password and not allow_pending_password_change:
                 raise PasswordChangeRequiredError()
+        elif claims.tenant_id and not await _tenant_exists(request, claims.tenant_id):
+            # Deleting a customer deletes its users; a token issued before
+            # that (no stored principal any more) stops working at once
+            # instead of at expiry.
+            raise UnauthorizedError()
     return claims
+
+
+async def _tenant_exists(request: Request, tenant_id: str) -> bool:
+    tenant_store = getattr(request.app.state, "tenant_store", None)
+    return tenant_store is None or await tenant_store.get(tenant_id) is not None
 
 
 def require_role(role: AdminRole):

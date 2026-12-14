@@ -18,6 +18,8 @@ password, never file contents).
 
 from __future__ import annotations
 
+import asyncio
+
 import base64
 import binascii
 import re
@@ -158,7 +160,11 @@ async def parse_certificates(
     for upload in body.files:
         source = ParsedSource(name=upload.name)
         try:
-            source.certificates = read_file(upload.name, _decode(upload.content_base64), upload.password)
+            # In a worker thread: a PFX is opened in a child process (up to
+            # PKCS12_TIMEOUT_SECONDS), which must not hold up other requests.
+            source.certificates = await asyncio.to_thread(
+                read_file, upload.name, _decode(upload.content_base64), upload.password
+            )
         except ParseError as exc:
             source.error = exc.code
         sources.append(source)

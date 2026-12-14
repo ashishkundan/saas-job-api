@@ -26,6 +26,18 @@ class MemoryAuditLogStore(AuditLogStoreBase):
             matches.sort(key=lambda e: e.occurred_at, reverse=True)
             return matches[: max(limit, 0)]
 
+    async def count_events(
+        self, *, event_type: str, since: datetime, actor: str | None = None, ip: str | None = None
+    ) -> int:
+        wanted = actor.strip().lower() if actor is not None else None
+        async with self._lock:
+            return sum(
+                1 for e in self._events
+                if e.event_type == event_type and e.occurred_at >= since
+                and (wanted is None or e.actor.strip().lower() == wanted)
+                and (ip is None or e.detail.get("ip") == ip)
+            )
+
     async def purge_expired(self, *, before: datetime, limit: int) -> int:
         async with self._lock:
             expired_ids = {e.event_id for e in self._events if e.occurred_at < before}

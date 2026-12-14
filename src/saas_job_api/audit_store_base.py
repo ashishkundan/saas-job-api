@@ -34,6 +34,14 @@ class AuditLogStoreBase(ABC):
         """Most-recent-first audit events, optionally scoped to one tenant."""
 
     @abstractmethod
+    async def count_events(
+        self, *, event_type: str, since: datetime, actor: str | None = None, ip: str | None = None
+    ) -> int:
+        """How many `event_type` events happened at or after `since`, for
+        this actor (compared without case and surrounding spaces) and/or
+        caller IP (detail["ip"]). Used to throttle failed sign-ins."""
+        raise NotImplementedError
+
     async def purge_expired(self, *, before: datetime, limit: int) -> int:
         """Delete one bounded batch of events with occurred_at < before.
 
