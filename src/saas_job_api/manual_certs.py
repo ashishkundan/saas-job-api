@@ -15,8 +15,13 @@ scanned copy of it group together by fingerprint.
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 import re
+import subprocess
+import sys
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
@@ -24,7 +29,6 @@ from typing import Literal
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
-from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import ExtensionOID, NameOID
 
 from .cloud_scanner import format_name, format_serial
@@ -92,7 +96,7 @@ class ParsedCertificate:
         return (self.common_name or (self.san[0] if self.san else None) or self.subject or self.fingerprint[:16])[:200]
 
 
-ParseErrorCode = Literal["needs_password", "wrong_password", "not_a_certificate", "key_only", "too_large", "empty"]
+ParseErrorCode = Literal["needs_password", "wrong_password", "not_a_certificate", "key_only", "too_large", "empty", "too_slow"]
 
 PARSE_ERROR_TEXT: dict[str, str] = {
     "needs_password": "This file is protected: enter its password.",
@@ -101,6 +105,7 @@ PARSE_ERROR_TEXT: dict[str, str] = {
     "key_only": "This holds only a private key, not a certificate. Upload the certificate instead.",
     "too_large": "The file is over 1 MB.",
     "empty": "The file is empty.",
+    "too_slow": "This file takes too long to open (its password protection is set unusually high). Export it again with standard settings.",
 }
 
 
@@ -209,14 +214,47 @@ def _from_pem(data: bytes) -> list[x509.Certificate]:
     return certs
 
 
+# A PKCS#12 file sets its own key-derivation rounds and OpenSSL has no cap:
+# 2 million rounds take ~1.5 s and a file can ask for 2^31, all while holding
+# Python's global lock (so a thread doesn't help). Each file is opened in a
+# short-lived child process instead, killed after PKCS12_TIMEOUT_SECONDS; at
+# most PKCS12_MAX_CHILDREN at a time per replica. The private key stays in
+# the child and is never sent back.
+PKCS12_TIMEOUT_SECONDS = 5.0
+PKCS12_MAX_CHILDREN = 2
+_pkcs12_children = threading.BoundedSemaphore(PKCS12_MAX_CHILDREN)
+_PKCS12_CHILD = r"""
+import base64, json, sys
+from cryptography.hazmat.primitives.serialization import Encoding, pkcs12
+request = json.load(sys.stdin)
+secret = request["password"].encode("utf-8") if request["password"] else None
+try:
+    _key, cert, extra = pkcs12.load_key_and_certificates(base64.b64decode(request["data"]), secret)
+except (ValueError, TypeError):
+    sys.stdout.write(json.dumps({"ok": False}))
+    raise SystemExit(0)
+certs = ([cert] if cert is not None else []) + list(extra or [])
+sys.stdout.write(json.dumps({"ok": True, "certs": [base64.b64encode(c.public_bytes(Encoding.DER)).decode() for c in certs]}))
+"""
+
+
 def _from_pkcs12(data: bytes, password: str | None) -> list[x509.Certificate]:
-    secret = password.encode("utf-8") if password else None
+    request = json.dumps({"data": base64.b64encode(data).decode(), "password": password or None}).encode()
+    with _pkcs12_children:
+        try:
+            done = subprocess.run(  # noqa: S603 - our own interpreter and fixed code; data on stdin
+                [sys.executable, "-I", "-c", _PKCS12_CHILD],
+                input=request, capture_output=True, timeout=PKCS12_TIMEOUT_SECONDS, check=False,
+            )
+        except subprocess.TimeoutExpired:
+            raise ParseError("too_slow") from None
     try:
-        key, cert, extra = pkcs12.load_key_and_certificates(data, secret)
-    except (ValueError, TypeError):
-        raise ParseError("wrong_password" if password else "needs_password") from None
-    del key  # never kept, never returned
-    certs = ([cert] if cert is not None else []) + list(extra or [])
+        reply = json.loads(done.stdout)
+    except ValueError:
+        raise ParseError("not_a_certificate") from None
+    if not reply.get("ok"):
+        raise ParseError("wrong_password" if password else "needs_password")
+    certs = [x509.load_der_x509_certificate(base64.b64decode(der)) for der in reply.get("certs", [])]
     if not certs:
         raise ParseError("not_a_certificate")
     return certs
@@ -243,7 +281,7 @@ def read_file(name: str, data: bytes, password: str | None = None) -> list[Parse
             try:
                 certs = _from_pkcs12(data, password)
             except ParseError as exc:
-                if exc.code == "needs_password":
+                if exc.code in ("needs_password", "too_slow"):
                     raise
                 raise ParseError("not_a_certificate") from None
     return [read_certificate(c) for c in certs]

@@ -48,6 +48,17 @@ class PostgresAuditLogStore(AuditLogStoreBase):
                 )
         return [self._row_to_event(row) for row in rows]
 
+    async def count_events(
+        self, *, event_type: str, since: datetime, actor: str | None = None, ip: str | None = None
+    ) -> int:
+        async with self.pool.acquire() as conn:
+            return await conn.fetchval(
+                "SELECT count(*) FROM audit_events WHERE occurred_at >= $1 AND event_type = $2 "
+                "AND ($3::text IS NULL OR lower(trim(actor)) = lower(trim($3::text))) "
+                "AND ($4::text IS NULL OR detail->>'ip' = $4::text)",
+                since, event_type, actor, ip,
+            )
+
     async def purge_expired(self, *, before: datetime, limit: int) -> int:
         async with self.pool.acquire() as conn:
             # DELETE has no LIMIT in Postgres - the oldest-`limit` rows

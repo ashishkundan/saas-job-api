@@ -3,6 +3,8 @@ authenticated_admin_principal/require_role verify (open question #9)."""
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from fastapi import APIRouter, Depends, Request, Response
 
 from ..audit import record_audit_event
@@ -10,14 +12,34 @@ from ..audit_store_base import AuditLogStoreBase
 from ..auth import authenticated_admin_principal_allow_password_change, get_settings
 from ..client_info import caller_detail
 from ..config import Settings
-from ..errors import UnauthorizedError
+from ..errors import TooManyRequestsError, UnauthorizedError
 from ..jwt_tokens import TokenClaims, issue_token
 from ..models.registration import AdminLoginRequest, AdminLoginResponse
-from ..passwords import verify_password
+from ..passwords import hash_password, verify_password
 from ..rbac_store_base import RbacStoreBase
 from ..time_provider import Clock
 
 router = APIRouter(prefix="/admin/v1", tags=["admin-auth"])
+
+
+# Checked when the username is unknown, so a wrong username takes as long as
+# a wrong password and the response time doesn't reveal which names exist.
+_DUMMY_PASSWORD_HASH = hash_password("no such user - timing only")
+
+
+async def _refuse_if_throttled(audit_store: AuditLogStoreBase, settings: Settings, username: str,
+                               caller: dict[str, str], now) -> str | None:
+    """The reason to refuse this attempt (too many recent failures for the
+    username or from the caller's IP), or None to go ahead."""
+    since = now - timedelta(seconds=settings.login_failure_window_seconds)
+    if await audit_store.count_events(event_type="ADMIN_LOGIN_FAILED", since=since, actor=username) \
+            >= settings.login_max_failures_per_username:
+        return "username"
+    ip = caller.get("ip")
+    if ip and await audit_store.count_events(event_type="ADMIN_LOGIN_FAILED", since=since, ip=ip) \
+            >= settings.login_max_failures_per_ip:
+        return "ip"
+    return None
 
 
 def get_rbac_store(request: Request) -> RbacStoreBase:
@@ -54,12 +76,23 @@ async def login(
     clock: Clock = Depends(get_clock),
     settings: Settings = Depends(get_settings),
 ) -> AdminLoginResponse:
-    principal = await _find_principal(store, body.username)
-    # Where the attempt came from (IP address, browser), on both outcomes.
+    # Where the attempt came from (IP address, browser), on every outcome.
     caller = caller_detail(request, settings.client_ip_proxy_hops)
+    throttled = await _refuse_if_throttled(audit_store, settings, body.username, caller, clock.now())
+    if throttled:
+        # Not counted as a failure (only real password checks are), so the
+        # block ends one window after the last real failed attempt.
+        await record_audit_event(
+            audit_store, event_type="ADMIN_LOGIN_THROTTLED", actor=body.username, now=clock.now(),
+            detail={**caller, "by": throttled},
+        )
+        minutes = max(1, round(settings.login_failure_window_seconds / 60))
+        raise TooManyRequestsError(f"Too many failed sign-ins. Try again in {minutes} minutes.")
+    principal = await _find_principal(store, body.username)
     # A disabled account gets the same 401 as a wrong password - the caller
     # learns nothing about which usernames exist or are disabled.
-    if principal is None or not principal.is_active or not verify_password(body.password, principal.password_hash):
+    password_ok = verify_password(body.password, principal.password_hash if principal else _DUMMY_PASSWORD_HASH)
+    if principal is None or not principal.is_active or not password_ok:
         # Logs the attempted username, never the password - useful for
         # brute-force/credential-stuffing detection either way (unknown
         # username or wrong password produce the identical audit entry,

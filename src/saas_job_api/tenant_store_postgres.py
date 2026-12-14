@@ -75,11 +75,27 @@ class PostgresTenantStore(TenantStoreBase):
             raise NotFoundError(f"tenant not found: {tenant_id}")
         return self._row_to_tenant(row)
 
+    # Tables holding a customer's rows without a foreign key to tenants
+    # (older migrations). Deleted with the customer so nothing it owned keeps
+    # working or lingers: sign-ins, gateways and their tokens, enrolment
+    # tokens, targets, schedules, jobs, inventory, plugin pins. Tables with
+    # ON DELETE CASCADE (alert handling, manual certificates, cloud
+    # connectors, cloud identities) follow the tenants row by themselves.
+    # The audit log is kept: it is the record of what happened.
+    _TENANT_TABLES = (
+        "schedules", "jobs", "targets", "certificate_records", "tenant_plugins",
+        "enrollment_tokens", "gateway_operational_configs", "gateway_status",
+        "gateway_identities", "gateways", "admin_principals",
+    )
+
     async def delete(self, tenant_id: str) -> None:
         async with self.pool.acquire() as conn:
-            result = await conn.execute("DELETE FROM tenants WHERE tenant_id = $1", tenant_id)
-        if result == "DELETE 0":
-            raise NotFoundError(f"tenant not found: {tenant_id}")
+            async with conn.transaction():
+                if await conn.fetchval("SELECT 1 FROM tenants WHERE tenant_id = $1 FOR UPDATE", tenant_id) is None:
+                    raise NotFoundError(f"tenant not found: {tenant_id}")
+                for table in self._TENANT_TABLES:  # fixed names, never input
+                    await conn.execute(f"DELETE FROM {table} WHERE tenant_id = $1", tenant_id)  # noqa: S608
+                await conn.execute("DELETE FROM tenants WHERE tenant_id = $1", tenant_id)
 
     @staticmethod
     def _row_to_tenant(row) -> Tenant:

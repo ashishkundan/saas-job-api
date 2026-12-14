@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+import uuid
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+
+
+_log = logging.getLogger(__name__)
 
 
 class UnauthorizedError(Exception):
@@ -93,5 +99,14 @@ def install_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(status_code=404, content={"error": "NOT_FOUND", "detail": str(exc)})
 
     @app.exception_handler(Exception)
-    async def _on_unhandled(_: Request, exc: Exception) -> JSONResponse:
-        return JSONResponse(status_code=500, content={"error": "INTERNAL_ERROR", "detail": str(exc)})
+    async def _on_unhandled(request: Request, exc: Exception) -> JSONResponse:
+        # The exception text can hold database details (constraint names,
+        # key values) or an upstream service's reply: it goes to the server
+        # log under a reference, and the caller gets only the reference.
+        reference = uuid.uuid4().hex[:12]
+        _log.error("unhandled error %s on %s %s", reference, request.method, request.url.path, exc_info=exc)
+        return JSONResponse(
+            status_code=500,
+            content={"error": "INTERNAL_ERROR", "detail": f"Something went wrong on our side (reference {reference}).",
+                     "reference": reference},
+        )
