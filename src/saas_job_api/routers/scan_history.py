@@ -2,7 +2,9 @@
 
 Anyone signed in to the customer (platform admin, customer admin, viewer)
 may read it. Optionally one target's only. Unfinished scans are included
-(waiting for a gateway, or running).
+(waiting for a gateway, or running). Network discoveries are listed too,
+with jobType "tls-discovery", their range, and as records the number of
+endpoints they found.
 """
 
 from __future__ import annotations
@@ -10,6 +12,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Query, Request
 
 from ..auth import authenticated_admin_principal, require_tenant_access
+from ..discovery import DISCOVERY_JOB_TYPE
+from ..discovery_store import DiscoveryStoreBase
 from ..domain import JobState
 from ..errors import NotFoundError
 from ..inventory_store_base import InventoryStoreBase
@@ -32,6 +36,10 @@ def get_inventory_store(request: Request) -> InventoryStoreBase:
     return request.app.state.inventory_store
 
 
+def get_discovery_store(request: Request) -> DiscoveryStoreBase:
+    return request.app.state.discovery_store
+
+
 def get_target_store(request: Request) -> TargetStoreBase:
     return request.app.state.target_store
 
@@ -49,6 +57,7 @@ async def scan_history(
     inventory: InventoryStoreBase = Depends(get_inventory_store),
     target_store: TargetStoreBase = Depends(get_target_store),
     tenant_store: TenantStoreBase = Depends(get_tenant_store),
+    discovery_store: DiscoveryStoreBase = Depends(get_discovery_store),
     claims: TokenClaims = Depends(authenticated_admin_principal),
 ) -> list[ScanHistoryItem]:
     require_tenant_access(claims, tenant_id)
@@ -59,10 +68,23 @@ async def scan_history(
     targets = {t.target_id: t for t in await target_store.list_by_tenant(tenant_id)}
     completed = [e.job_id for e in entries if e.state == JobState.COMPLETED]
     counts = await inventory.result_counts(completed)
+    discoveries = [e.job_id for e in entries if e.job_type == DISCOVERY_JOB_TYPE]
+    found = await discovery_store.list_by_jobs(discoveries) if discoveries else {}
+    ranges: dict[str, str] = {}
+    for job_id in discoveries:
+        job = await job_store.get(job_id)
+        if job is not None and isinstance((job.payload or {}).get("range"), str):
+            ranges[job_id] = job.payload["range"]
 
     items: list[ScanHistoryItem] = []
     for e in entries:
         target = targets.get(e.target_id or "")
+        is_discovery = e.job_type == DISCOVERY_JOB_TYPE
+        if is_discovery:
+            result = found.get(e.job_id)
+            records = len(result.found) if result is not None and e.state == JobState.COMPLETED else None
+        else:
+            records = counts.get(e.job_id, 0) if e.state == JobState.COMPLETED else None
         items.append(
             ScanHistoryItem(
                 jobId=e.job_id,
@@ -79,11 +101,13 @@ async def scan_history(
                 finishedAt=e.finished_at,
                 attempts=e.delivery_attempts,
                 gatewayId=e.gateway_id,
-                records=counts.get(e.job_id, 0) if e.state == JobState.COMPLETED else None,
+                records=records,
                 failureCode=e.failure_code,
                 failureReason=e.failure_reason,
                 pluginErrorCode=e.plugin_error_code,
                 runSteps=e.run_steps,
+                jobType=e.job_type,
+                discoveryRange=ranges.get(e.job_id) if is_discovery else None,
             )
         )
     return items

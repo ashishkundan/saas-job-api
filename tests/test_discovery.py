@@ -197,3 +197,47 @@ async def test_other_customers_cannot_see_it(app, client, plat, cust) -> None:
     assert (await client.get(f"{URL}/{d['discoveryId']}", headers=other)).status_code == 403
     resp = await client.get(f"/admin/v1/tenants/other/discovery/{d['discoveryId']}", headers=other)
     assert resp.status_code == 404
+
+
+# ---- scan history and the health report
+
+
+async def test_scan_history_and_health_report_name_it_as_a_discovery(app, client, plat, cust) -> None:
+    gw = await _ready(app, client, plat)
+    d = (await client.post(URL, json={"range": "10.1.2.0/28", "ports": [443]}, headers=cust)).json()
+    job = await _take(client, gw)
+
+    history = f"/admin/v1/tenants/{TEST_TENANT_ID}/jobs"
+    [running] = (await client.get(history, headers=cust)).json()
+    assert running["jobType"] == "tls-discovery" and running["discoveryRange"] == "10.1.2.0/28"
+    assert running["records"] is None and running["targetId"] is None
+
+    report = {"attemptToken": "a1", "addressesChecked": 16, "found": [cert("10.1.2.3"), cert("10.1.2.4")]}
+    resp = await client.post(f"/gateway/v1/jobs/{job['jobId']}/discovery-results", json=report, headers=gw)
+    assert resp.status_code == 200, resp.text
+    [done] = (await client.get(history, headers=cust)).json()
+    assert done["jobId"] == d["discoveryId"] and done["state"] == "COMPLETED" and done["records"] == 2
+
+    health = (await client.get("/admin/v1/health-report", headers=cust)).json()
+    assert [(s["scanner"], s["label"], s["succeeded"]) for s in health["scanners"]] == [("network-discovery", "Network discovery", 1)]
+
+
+async def test_a_waiting_discovery_is_not_called_a_deleted_target(clock) -> None:
+    from datetime import timedelta
+
+    from saas_job_api.domain import JobHistoryEntry, JobState
+    from saas_job_api.health_report import CustomerData, build_health_report
+
+    now = clock.now()
+    entry = JobHistoryEntry(
+        job_id="d1", tenant_id=TEST_TENANT_ID, target_id=None, job_type="tls-discovery", state=JobState.AVAILABLE,
+        requested_at=now - timedelta(hours=2), started_at=None, finished_at=None, schedule_id=None, plugin_version="1.0",
+        delivery_attempts=0, gateway_id=None, failure_code=None, failure_reason=None, plugin_error_code=None,
+        plugin_ref="tls-scanner",
+    )
+    report = build_health_report(
+        [CustomerData(tenant_id=TEST_TENANT_ID, tenant_name="Test", gateways=[], targets={}, scans=[entry])], now, scope="all",
+    )
+    assert [s["scanner"] for s in report["scanners"]] == ["network-discovery"]
+    [item] = [a for a in report["attention"] if a["kind"] == "waiting-scan"]
+    assert item["message"].startswith("A network discovery has waited")
