@@ -52,12 +52,13 @@ class MemoryJobStore(JobStoreBase):
             return list(self._jobs.values())
 
     async def list_history(
-        self, *, tenant_id: str, target_id: str | None = None, limit: int = 50
+        self, *, tenant_id: str, target_id: str | None = None, limit: int = 50, job_type: str | None = None
     ) -> list[JobHistoryEntry]:
         async with self._lock:
             jobs = [
                 j for j in self._jobs.values()
                 if j.tenant_id == tenant_id and (target_id is None or j.target_id == target_id)
+                and (job_type is None or j.job_type == job_type)
             ]
             jobs.sort(key=lambda j: (j.scheduled_at, j.job_id), reverse=True)
             return [

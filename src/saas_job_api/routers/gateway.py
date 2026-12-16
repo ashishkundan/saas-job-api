@@ -27,6 +27,7 @@ from ..gateway_operational_config_store_base import GatewayOperationalConfigStor
 from ..models.poll import Job, PollRequest, PollResponse
 from ..models.received import ReceivedRequest, ReceivedResponse
 from ..store_base import JobStoreBase
+from ..discovery import DISCOVERY_JOB_TYPE, DISCOVERY_PLUGIN
 from ..tenancy import scan_job_type
 
 router = APIRouter(prefix="/gateway/v1/jobs", tags=["gateway"])
@@ -55,6 +56,9 @@ async def _allowed_job_types(request: Request, gateway_id: str, requested: list[
     if managed is None or managed.scan_types is None:
         return requested
     allowed = [scan_job_type(p) for p in managed.scan_types]
+    # Network discovery runs on gateways that run TLS scans.
+    if DISCOVERY_PLUGIN in managed.scan_types:
+        allowed.append(DISCOVERY_JOB_TYPE)
     return allowed if requested is None else [t for t in requested if t in allowed]
 
 

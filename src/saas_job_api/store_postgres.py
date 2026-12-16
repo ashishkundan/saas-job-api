@@ -69,15 +69,16 @@ class PostgresJobStore(JobStoreBase):
         return [self._row_to_record(row) for row in rows]
 
     async def list_history(
-        self, *, tenant_id: str, target_id: str | None = None, limit: int = 50
+        self, *, tenant_id: str, target_id: str | None = None, limit: int = 50, job_type: str | None = None
     ) -> list[JobHistoryEntry]:
         # Served by ix_jobs_tenant_created (migration 020). updated_at of a
         # finished job is when it finished: terminal rows are never updated again.
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
                 "SELECT * FROM jobs WHERE tenant_id = $1 AND ($2::text IS NULL OR target_id = $2) "
+                "AND ($4::text IS NULL OR job_type = $4) "
                 "ORDER BY created_at DESC, job_id DESC LIMIT $3",
-                tenant_id, target_id, limit,
+                tenant_id, target_id, limit, job_type,
             )
         return [
             history_entry(self._row_to_record(row), requested_at=row["created_at"], finished_at=row["updated_at"])
