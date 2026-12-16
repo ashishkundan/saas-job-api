@@ -100,8 +100,14 @@ async def test_refused_without_tls_or_a_tls_gateway_or_with_a_bad_range(app, cli
     await app.state.plugin_store.set_pinned_version(TEST_TENANT_ID, TEST_PLUGIN_REF, "1.0")
     await app.state.plugin_store.grant(TEST_TENANT_ID, WINDOWS, now=app.state.clock.now())
     await _gateway(client, plat, "gw-win", [WINDOWS])
-    resp = await client.post(URL, json={"range": "10.1.2.0/24"}, headers=cust)
-    assert resp.status_code == 400 and "no gateway" in resp.text
+    # The test customer's script-set-up gateway would count: take it away for this check.
+    real = app.state.settings
+    app.state.settings = real.model_copy(update={"gateway_tenants_json": "{}"})
+    try:
+        resp = await client.post(URL, json={"range": "10.1.2.0/24"}, headers=cust)
+        assert resp.status_code == 400 and "no gateway" in resp.text
+    finally:
+        app.state.settings = real
     resp = await client.post(URL, json={"range": "10.1.2.0/24", "gatewayId": "gw-win"}, headers=cust)
     assert resp.status_code == 400
 
@@ -241,3 +247,17 @@ async def test_a_waiting_discovery_is_not_called_a_deleted_target(clock) -> None
     assert [s["scanner"] for s in report["scanners"]] == ["network-discovery"]
     [item] = [a for a in report["attention"] if a["kind"] == "waiting-scan"]
     assert item["message"].startswith("A network discovery has waited")
+
+
+async def test_a_gateway_set_up_by_script_can_run_a_discovery(app, client, cust) -> None:
+    """Gateways set up the old way (token in the settings) run every scan type, discovery included."""
+    from conftest import DEV_GATEWAY_ID
+
+    await app.state.plugin_store.set_pinned_version(TEST_TENANT_ID, TEST_PLUGIN_REF, "1.0")
+    resp = await client.post(URL, json={"range": "10.1.2.0/28", "gatewayId": DEV_GATEWAY_ID}, headers=cust)
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["gatewayId"] == DEV_GATEWAY_ID
+    # Another customer's script gateway looks unknown.
+    app.state.settings = app.state.settings.model_copy(update={"gateway_tenants_json": '{"%s": "someone-else"}' % DEV_GATEWAY_ID})
+    resp = await client.post(URL, json={"range": "10.1.3.0/28", "gatewayId": DEV_GATEWAY_ID}, headers=cust)
+    assert resp.status_code == 404

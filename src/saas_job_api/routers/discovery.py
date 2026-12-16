@@ -21,7 +21,8 @@ from fastapi import APIRouter, Depends, Query, Request
 
 from ..audit import record_audit_event
 from ..audit_store_base import AuditLogStoreBase
-from ..auth import authenticated_gateway, require_any_role, require_tenant_access
+from ..auth import authenticated_gateway, get_settings, require_any_role, require_tenant_access
+from ..config import Settings
 from ..discovery import (
     DISCOVERY_JOB_TYPE,
     DISCOVERY_PLUGIN,
@@ -35,6 +36,7 @@ from ..discovery import (
 from ..discovery_store import DiscoveryResult, DiscoveryStoreBase
 from ..domain import JobHistoryEntry, JobRecord, JobState
 from ..errors import BadRequestError, ConflictError, NotFoundError
+from ..gateway_binding import check_gateway_for_target
 from ..gateway_store_base import GatewayStoreBase, ManagedGateway
 from ..identity import AdminRole
 from ..jwt_tokens import TokenClaims
@@ -116,16 +118,27 @@ def runs_tls(gateway: ManagedGateway) -> bool:
     return gateway.is_active and (gateway.scan_types is None or DISCOVERY_PLUGIN in gateway.scan_types)
 
 
-async def _choose_gateway(gateway_store: GatewayStoreBase, tenant_id: str, gateway_id: str | None) -> str | None:
-    """The gateway asked for, checked; or None (any) once one is known to exist."""
+async def _choose_gateway(
+    gateway_store: GatewayStoreBase, settings: Settings, tenant_id: str, gateway_id: str | None
+) -> str | None:
+    """The gateway asked for, checked; or None (any) once one is known to exist.
+
+    Gateways set up by script (token in the settings, no portal record) count
+    too: they run every scan type, as for targets (gateway_binding.py).
+    """
     if gateway_id is not None:
-        gateway = await gateway_store.get(gateway_id)
-        if gateway is None or gateway.tenant_id != tenant_id:
-            raise NotFoundError(f"gateway not found: {gateway_id}")
-        if not runs_tls(gateway):
-            raise BadRequestError("this gateway doesn't run TLS scans; choose one that does")
+        try:
+            await check_gateway_for_target(
+                gateway_store, settings, tenant_id=tenant_id, gateway_id=gateway_id, plugin_ref=DISCOVERY_PLUGIN
+            )
+        except BadRequestError:
+            raise BadRequestError("this gateway doesn't run TLS scans; choose one that does") from None
         return gateway_id
-    if not any(runs_tls(g) for g in await gateway_store.list_by_tenant(tenant_id)):
+    portal = await gateway_store.list_by_tenant(tenant_id)
+    portal_ids = {g.gateway_id for g in portal}
+    active_script = set(settings.gateway_tokens.values())
+    script = [g for g, t in settings.gateway_tenants.items() if t == tenant_id and g not in portal_ids and g in active_script]
+    if not any(runs_tls(g) for g in portal) and not script:
         raise BadRequestError("no gateway of this customer runs TLS scans; add one first")
     return None
 
@@ -157,6 +170,7 @@ async def start_discovery(
     tenant_store: TenantStoreBase = Depends(get_tenant_store),
     audit_store: AuditLogStoreBase = Depends(get_audit_store),
     clock: Clock = Depends(get_clock),
+    settings: Settings = Depends(get_settings),
     claims: TokenClaims = Depends(require_any_role(*_WRITE_ROLES)),
 ) -> DiscoveryOut:
     await _require_tenant(tenant_store, claims, tenant_id)
@@ -169,7 +183,7 @@ async def start_discovery(
     plugin_version = (await plugin_store.pinned_versions(tenant_id)).get(DISCOVERY_PLUGIN)
     if plugin_version is None:
         raise BadRequestError("turn on TLS scanning for this customer first")
-    gateway_id = await _choose_gateway(gateway_store, tenant_id, body.gateway_id)
+    gateway_id = await _choose_gateway(gateway_store, settings, tenant_id, body.gateway_id)
 
     if any(e.state not in (JobState.COMPLETED, JobState.FAILED, JobState.CANCELLED) for e in await _entries(job_store, tenant_id, 5)):
         raise ConflictError("a discovery is already running for this customer; wait for it to finish")
