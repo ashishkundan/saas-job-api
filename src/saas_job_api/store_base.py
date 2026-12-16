@@ -30,10 +30,10 @@ class JobStoreBase(ABC):
 
     @abstractmethod
     async def list_history(
-        self, *, tenant_id: str, target_id: str | None = None, limit: int = 50
+        self, *, tenant_id: str, target_id: str | None = None, limit: int = 50, job_type: str | None = None
     ) -> list[JobHistoryEntry]:
-        """A tenant's jobs, newest first (optionally one target's), at most
-        `limit` of them."""
+        """A tenant's jobs, newest first (optionally one target's, or one job
+        type's), at most `limit` of them."""
 
     @abstractmethod
     async def latest_finished_per_target(self, *, tenant_id: str) -> dict[str, JobHistoryEntry]:

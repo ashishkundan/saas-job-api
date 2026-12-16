@@ -43,6 +43,8 @@ RunStepName = Literal[
     "retry_scheduled",  # this attempt failed; the gateway will try again
     "result_saved",  # the result is saved on the gateway, waiting to be sent
     "gave_up",  # no more attempts: the job is reported as failed
+    "sweep_started",  # network discovery: checking the range's addresses and ports
+    "sweep_finished",  # network discovery: done; records = endpoints that answered with TLS
 ]
 
 RUN_STEPS_MAX = 50

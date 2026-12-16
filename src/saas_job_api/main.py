@@ -40,10 +40,11 @@ from .rbac_store_memory import MemoryRbacStore
 from .rbac_store_postgres import PostgresRbacStore
 from .registration_store_memory import MemoryRegistrationStore
 from .registration_store_postgres import PostgresRegistrationStore
-from .routers import admin, admin_auth, alerts, audit, certificates, cloud_connectors, costs, diagnostics, gateway, gateway_bundle, gateway_config, gateways, health_report, heartbeat, identities, manual_certs, platform_admins, plugins, registration, results, scan_history, schedules, subscription, targets, tenants, url_check, users
+from .routers import admin, admin_auth, alerts, audit, certificates, cloud_connectors, costs, diagnostics, discovery, gateway, gateway_bundle, gateway_config, gateways, health_report, heartbeat, identities, manual_certs, platform_admins, plugins, registration, results, scan_history, schedules, subscription, targets, tenants, url_check, users
 from .schedule_store_memory import MemoryScheduleStore
 from .schedule_store_postgres import PostgresScheduleStore
 from .alert_handling_store import MemoryAlertHandlingStore, PostgresAlertHandlingStore
+from .discovery_store import MemoryDiscoveryStore, PostgresDiscoveryStore
 from .identity_store import MemoryIdentityStore, PostgresIdentityStore
 from .manual_cert_store import MemoryManualCertificateStore, PostgresManualCertificateStore
 from .cloud_connector_store import MemoryCloudConnectorStore, PostgresCloudConnectorStore
@@ -142,6 +143,7 @@ def create_app(*, settings: Settings | None = None, clock: Clock | None = None) 
             app.state.gateway_operational_config_store = PostgresGatewayOperationalConfigStore(pool)
             app.state.gateway_store = PostgresGatewayStore(pool)
             app.state.alert_handling_store = PostgresAlertHandlingStore(pool)
+            app.state.discovery_store = PostgresDiscoveryStore(pool)
             app.state.identity_store = PostgresIdentityStore(pool)
             app.state.manual_certificate_store = PostgresManualCertificateStore(pool)
             app.state.cloud_connector_store = PostgresCloudConnectorStore(pool)
@@ -158,6 +160,7 @@ def create_app(*, settings: Settings | None = None, clock: Clock | None = None) 
             app.state.gateway_operational_config_store = MemoryGatewayOperationalConfigStore()
             app.state.gateway_store = MemoryGatewayStore()
             app.state.alert_handling_store = MemoryAlertHandlingStore()
+            app.state.discovery_store = MemoryDiscoveryStore()
             app.state.identity_store = MemoryIdentityStore()
             app.state.manual_certificate_store = MemoryManualCertificateStore()
             app.state.cloud_connector_store = MemoryCloudConnectorStore()
@@ -318,6 +321,8 @@ def create_app(*, settings: Settings | None = None, clock: Clock | None = None) 
     app.include_router(costs.router)
     app.include_router(health_report.router)
     app.include_router(manual_certs.router)
+    app.include_router(discovery.router)
+    app.include_router(discovery.gateway_router)
     app.include_router(cloud_connectors.router)
     app.include_router(certificates.router)
     app.include_router(identities.router)
