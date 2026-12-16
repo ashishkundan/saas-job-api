@@ -42,3 +42,8 @@ class ScanHistoryItem(BaseModel):
     # What the gateway did, step by step, as it reported with the result or
     # failure (identifiers only). None for older gateways and unfinished scans.
     run_steps: list[dict[str, Any]] | None = Field(default=None, alias="runSteps")
+    # The kind of job: "tls-discovery" is a network discovery (no target);
+    # the rest are scans of one target.
+    job_type: str | None = Field(default=None, alias="jobType")
+    # Network discovery only: the address range it swept, e.g. "10.0.0.0/24".
+    discovery_range: str | None = Field(default=None, alias="discoveryRange")

@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from .calendar_schedule import DAYS, is_calendar, next_run_after
+from .discovery import DISCOVERY_JOB_TYPE
 from .domain import JobHistoryEntry, JobState
 from .tenancy import CLOUD_WORKER_ID, SCAN_FROM_CLOUD, Schedule, Target
 
@@ -40,6 +41,8 @@ NON_CERTIFICATE_PLUGINS = frozenset({"net-probe"})
 
 CLOUD = "website-cloud"
 DELETED = "deleted"
+# Network discovery (discovery.py): a range sweep, not a scan of one target.
+DISCOVERY = "network-discovery"
 SCANNER_LABELS = {
     "tls-scanner": "TLS scanner",
     "linux-collector": "Linux collector",
@@ -47,9 +50,10 @@ SCANNER_LABELS = {
     "onprem-f5": "F5 BIG-IP",
     "onprem-netscaler": "NetScaler",
     CLOUD: "Website check (cloud)",
+    DISCOVERY: "Network discovery",
     DELETED: "Deleted targets",
 }
-SCANNER_ORDER = ["tls-scanner", "linux-collector", "windows-collector", "onprem-f5", "onprem-netscaler", CLOUD, DELETED]
+SCANNER_ORDER = ["tls-scanner", "linux-collector", "windows-collector", "onprem-f5", "onprem-netscaler", CLOUD, DISCOVERY, DELETED]
 # Target statuses, worst first.
 TARGET_STATUSES = ("failed", "overdue", "never", "manual", "ok")
 UNHEALTHY = {"DEGRADED", "UNREACHABLE", "FAILED", "NEVER_SEEN"}
@@ -72,6 +76,8 @@ class CustomerData:
 
 def scanner_of(entry: JobHistoryEntry, target: Target | None) -> str | None:
     """The scanner a scan counts under, or None for a scan the report leaves out (diagnostics)."""
+    if entry.job_type == DISCOVERY_JOB_TYPE:
+        return DISCOVERY
     plugin = target.plugin_ref if target is not None else entry.plugin_ref
     if plugin in NON_CERTIFICATE_PLUGINS:
         return None
@@ -171,9 +177,9 @@ def build_health_report(customers: list[CustomerData], now: datetime, *, scope: 
                     hours[i][outcome] += 1
             # Stuck or waiting too long.
             if e.state == JobState.ACKNOWLEDGED and e.started_at and now - e.started_at > STUCK_AFTER:
-                attention.append(_item("warning", "stuck-scan", c, f"A scan of {_target_name(c, e)} was picked up {_ago(now, e.started_at)} and hasn't finished", gateway_id=e.gateway_id, target_id=e.target_id))
+                attention.append(_item("warning", "stuck-scan", c, f"{_scan_of(c, e)} was picked up {_ago(now, e.started_at)} and hasn't finished", gateway_id=e.gateway_id, target_id=e.target_id))
             elif e.state in (JobState.AVAILABLE, JobState.RESERVED) and now - e.requested_at > STUCK_AFTER:
-                attention.append(_item("warning", "waiting-scan", c, f"A scan of {_target_name(c, e)} has waited {_ago(now, e.requested_at).replace(' ago', '')} for a gateway", target_id=e.target_id))
+                attention.append(_item("warning", "waiting-scan", c, f"{_scan_of(c, e)} has waited {_ago(now, e.requested_at).replace(' ago', '')} for a gateway", target_id=e.target_id))
 
         for g in c.gateways:
             gateways.append({
@@ -235,6 +241,11 @@ def build_health_report(customers: list[CustomerData], now: datetime, *, scope: 
         "attention": sorted(attention, key=lambda a: (rank[a["severity"]], a["tenantName"].lower(), a["message"])),
         "truncated": truncated,
     }
+
+
+def _scan_of(c: CustomerData, e: JobHistoryEntry) -> str:
+    """"A scan of <target>", or "A network discovery" (it has no target)."""
+    return "A network discovery" if e.job_type == DISCOVERY_JOB_TYPE else f"A scan of {_target_name(c, e)}"
 
 
 def _target_name(c: CustomerData, e: JobHistoryEntry) -> str:
