@@ -114,8 +114,13 @@ def parse_ports(ports: list[int] | None) -> list[int]:
     return chosen
 
 
-def discovery_payload(*, tenant_id: str, address_range: AddressRange, ports: list[int], plugin_version: str) -> dict[str, Any]:
-    """What the gateway gets. No targetId: a discovery scans no saved target."""
+def discovery_payload(
+    *, tenant_id: str, address_range: AddressRange, ports: list[int], plugin_version: str, appliance_check: bool = False
+) -> dict[str, Any]:
+    """What the gateway gets. No targetId: a discovery scans no saved target.
+    applianceCheck: the customer ticked "also check for F5 / NetScaler"; the
+    gateway then sends each endpoint that answered with TLS at most two
+    sign-in-free requests to the F5 and NetScaler management APIs."""
     return {
         "kind": "discovery",
         "pluginRef": DISCOVERY_PLUGIN,
@@ -124,6 +129,7 @@ def discovery_payload(*, tenant_id: str, address_range: AddressRange, ports: lis
         "range": address_range.text,
         "ports": ports,
         "timeoutSeconds": DISCOVERY_TIMEOUT_SECONDS,
+        "applianceCheck": appliance_check,
     }
 
 
@@ -139,6 +145,9 @@ _F5 = re.compile(r"\bF5 Networks\b", re.IGNORECASE)
 _F5_DEFAULT = (re.compile(r"localhost\.localdomain", re.IGNORECASE), re.compile(r"\bMyCompany\b", re.IGNORECASE))
 
 
+HintSource = Literal["certificate", "check"]
+
+
 def appliance_hint(subject: str | None, issuer: str | None) -> ApplianceHint | None:
     text = f"{subject or ''} {issuer or ''}"
     if _NETSCALER.search(text):
@@ -146,3 +155,14 @@ def appliance_hint(subject: str | None, issuer: str | None) -> ApplianceHint | N
     if _F5.search(text) or all(p.search(text) for p in _F5_DEFAULT):
         return "f5"
     return None
+
+
+def endpoint_hint(found: dict[str, Any]) -> tuple[ApplianceHint | None, HintSource | None]:
+    """The appliance an endpoint most likely is, and why. The gateway's
+    management API check (applianceAnswer) wins: the endpoint answered like
+    that appliance's API. Otherwise the default certificate names."""
+    answer = found.get("applianceAnswer")
+    if answer in ("f5", "netscaler"):
+        return answer, "check"
+    hint = appliance_hint(found.get("subject"), found.get("issuer"))
+    return hint, ("certificate" if hint else None)

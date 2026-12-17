@@ -20,6 +20,8 @@ class StartDiscoveryRequest(BaseModel):
     ports: list[int] | None = Field(default=None, max_length=MAX_PORTS)
     # The gateway to sweep from; left out = any of the customer's gateways that runs TLS scans.
     gateway_id: str | None = Field(default=None, alias="gatewayId", max_length=100)
+    # Also ask each TLS endpoint, without signing in, whether it is an F5 or NetScaler management API.
+    appliance_check: bool = Field(default=False, alias="applianceCheck")
 
 
 class FoundEndpointIn(BaseModel):
@@ -35,6 +37,8 @@ class FoundEndpointIn(BaseModel):
     valid_from: datetime | None = Field(default=None, alias="validFrom")
     valid_to: datetime = Field(alias="validTo")
     fingerprint: str = Field(max_length=128)
+    # Only when the discovery asked for the appliance check: the management API this endpoint answered like.
+    appliance_answer: Literal["f5", "netscaler"] | None = Field(default=None, alias="applianceAnswer")
 
 
 class SubmitDiscoveryRequest(BaseModel):
@@ -61,6 +65,8 @@ class FoundEndpointOut(BaseModel):
     fingerprint: str
     # Likely an appliance's management interface, from its default certificate.
     appliance_hint: Literal["f5", "netscaler"] | None = Field(default=None, alias="applianceHint")
+    # "check": it answered like that management API; "certificate": from its default certificate only.
+    appliance_hint_source: Literal["certificate", "check"] | None = Field(default=None, alias="applianceHintSource")
     # Already a scan target of this customer (same address and port).
     existing_target_id: str | None = Field(default=None, alias="existingTargetId")
 
@@ -75,6 +81,7 @@ class DiscoveryOut(BaseModel):
     tenant_id: str = Field(alias="tenantId")
     range: str
     ports: list[int]
+    appliance_check: bool = Field(default=False, alias="applianceCheck")
     gateway_id: str | None = Field(default=None, alias="gatewayId")  # asked for (None = any)
     ran_on: str | None = Field(default=None, alias="ranOn")  # the gateway that took it
     state: DiscoveryState

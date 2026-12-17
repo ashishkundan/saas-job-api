@@ -28,7 +28,7 @@ from ..discovery import (
     DISCOVERY_PLUGIN,
     AddressRange,
     RangeError,
-    appliance_hint,
+    endpoint_hint,
     discovery_payload,
     parse_ports,
     parse_range,
@@ -147,7 +147,8 @@ def _out(entry: JobHistoryEntry, job: JobRecord, result: DiscoveryResult | None)
     payload = job.payload or {}
     return DiscoveryOut(
         discoveryId=entry.job_id, tenantId=entry.tenant_id, range=str(payload.get("range", "")),
-        ports=[p for p in payload.get("ports", []) if isinstance(p, int)], gatewayId=job.assigned_gateway_id,
+        ports=[p for p in payload.get("ports", []) if isinstance(p, int)], applianceCheck=payload.get("applianceCheck") is True,
+        gatewayId=job.assigned_gateway_id,
         ranOn=entry.gateway_id, state=_STATES[entry.state], requestedAt=entry.requested_at,
         finishedAt=entry.finished_at, failureCode=entry.plugin_error_code or entry.failure_code,
         addressesChecked=result.addresses_checked if result else None,
@@ -193,14 +194,20 @@ async def start_discovery(
         JobRecord(
             job_id=new_job_id(), job_type=DISCOVERY_JOB_TYPE, manifest_version="1.0", priority=DEFAULT_JOB_PRIORITY,
             scheduled_at=now, correlation_id=new_correlation_id(),
-            payload=discovery_payload(tenant_id=tenant_id, address_range=address_range, ports=ports, plugin_version=plugin_version),
+            payload=discovery_payload(
+                tenant_id=tenant_id, address_range=address_range, ports=ports, plugin_version=plugin_version,
+                appliance_check=body.appliance_check,
+            ),
             max_attempts=DISCOVERY_MAX_ATTEMPTS, trace_id=None, tenant_id=tenant_id, target_id=None,
             assigned_gateway_id=gateway_id, run_requested=True,
         )
     )
     await record_audit_event(
         audit_store, event_type="DISCOVERY_STARTED", actor=claims.subject, tenant_id=tenant_id, resource_type="job",
-        resource_id=job.job_id, detail={"range": address_range.text, "ports": ports, "gatewayId": gateway_id}, now=now,
+        resource_id=job.job_id, detail={
+            "range": address_range.text, "ports": ports, "gatewayId": gateway_id, "applianceCheck": body.appliance_check,
+        },
+        now=now,
     )
     entry = next(e for e in await _entries(job_store, tenant_id, 5) if e.job_id == job.job_id)
     return _out(entry, job, None)
@@ -247,13 +254,16 @@ async def get_discovery(
     out = _out(entry, job, result)
     if result is not None:
         existing = {(t.host, t.port): t.target_id for t in await target_store.list_by_tenant(tenant_id)}
-        out.found = [
-            FoundEndpointOut(
-                **f, applianceHint=appliance_hint(f.get("subject"), f.get("issuer")),
-                existingTargetId=existing.get((f["address"], f["port"])),
+        out.found = []
+        for f in sorted(result.found, key=lambda f: (tuple(int(x) for x in f["address"].split(".")), f["port"])):
+            hint, source = endpoint_hint(f)
+            fields = {k: v for k, v in f.items() if k != "applianceAnswer"}
+            out.found.append(
+                FoundEndpointOut(
+                    **fields, applianceHint=hint, applianceHintSource=source,
+                    existingTargetId=existing.get((f["address"], f["port"])),
+                )
             )
-            for f in sorted(result.found, key=lambda f: (tuple(int(x) for x in f["address"].split(".")), f["port"]))
-        ]
     return out
 
 
@@ -278,6 +288,7 @@ async def submit_discovery_results(
     except RangeError:
         raise ConflictError("this job's range is no longer valid") from None
     ports = set(payload.get("ports") or [])
+    asked_check = payload.get("applianceCheck") is True
     if body.addresses_checked + body.addresses_skipped > address_range.size:
         raise BadRequestError("more addresses reported than the range holds")
     seen: set[tuple[str, int]] = set()
@@ -289,7 +300,11 @@ async def submit_discovery_results(
         if key in seen:
             continue
         seen.add(key)
-        found.append(item.model_dump(mode="json", by_alias=True))
+        record = item.model_dump(mode="json", by_alias=True)
+        # Kept only when the customer asked for the check.
+        if record.get("applianceAnswer") is None or not asked_check:
+            record.pop("applianceAnswer", None)
+        found.append(record)
 
     now = clock.now()
     # Ownership check first (409 if this gateway didn't take the job), as for scan results.

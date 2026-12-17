@@ -84,8 +84,9 @@ async def test_customer_admin_starts_a_discovery_and_a_tls_gateway_runs_it(app, 
     assert job["jobType"] == "tls-discovery" and job["jobId"] == d["discoveryId"]
     assert job["payload"] == {
         "kind": "discovery", "pluginRef": "tls-scanner", "pluginVersion": "1.0", "tenantId": TEST_TENANT_ID,
-        "range": "10.1.2.0/24", "ports": [443, 8443], "timeoutSeconds": 1800,
+        "range": "10.1.2.0/24", "ports": [443, 8443], "timeoutSeconds": 1800, "applianceCheck": False,
     }
+    assert d["applianceCheck"] is False
     listed = (await client.get(URL, headers=cust)).json()
     assert [x["state"] for x in listed] == ["running"]
 
@@ -174,6 +175,50 @@ async def test_report_is_checked_stored_and_shown_with_hints(app, client, plat, 
     ]
     listed = (await client.get(URL, headers=cust)).json()
     assert listed[0]["foundCount"] == 2 and listed[0].get("found") is None
+
+
+async def test_appliance_check_is_asked_for_and_its_answers_win(app, client, plat, cust) -> None:
+    gw = await _ready(app, client, plat)
+    d = (await client.post(URL, json={"range": "10.1.2.0/24", "applianceCheck": True}, headers=cust)).json()
+    assert d["applianceCheck"] is True
+    job = await _take(client, gw)
+    assert job["payload"]["applianceCheck"] is True
+    events = await app.state.audit_store.list_recent(tenant_id=TEST_TENANT_ID)
+    assert next(e for e in events if e.event_type == "DISCOVERY_STARTED").detail["applianceCheck"] is True
+
+    f5 = "CN=localhost.localdomain, O=MyCompany"
+    report = {
+        "attemptToken": "a1", "addressesChecked": 256,
+        "found": [
+            {**cert("10.1.2.5"), "applianceAnswer": "netscaler"},  # plain certificate, answered like NITRO
+            cert("10.1.2.6", 8443, f5, f5),                         # default F5 certificate only
+            {**cert("10.1.2.7"), "applianceAnswer": None},          # checked, nothing answered
+        ],
+    }
+    resp = await client.post(f"/gateway/v1/jobs/{job['jobId']}/discovery-results", json=report, headers=gw)
+    assert resp.status_code == 200, resp.text
+    stored = await app.state.discovery_store.get(job["jobId"])
+    assert [f.get("applianceAnswer") for f in stored.found] == ["netscaler", None, None]
+    assert "applianceAnswer" not in stored.found[2]
+
+    one = (await client.get(f"{URL}/{d['discoveryId']}", headers=cust)).json()
+    assert [(f["address"], f["applianceHint"], f["applianceHintSource"]) for f in one["found"]] == [
+        ("10.1.2.5", "netscaler", "check"), ("10.1.2.6", "f5", "certificate"), ("10.1.2.7", None, None),
+    ]
+    assert all("applianceAnswer" not in f for f in one["found"])
+
+
+async def test_appliance_answers_are_dropped_when_the_check_was_not_asked_for(app, client, plat, cust) -> None:
+    gw = await _ready(app, client, plat)
+    d = (await client.post(URL, json={"range": "10.1.2.0/28"}, headers=cust)).json()
+    job = await _take(client, gw)
+    report = {"attemptToken": "a1", "addressesChecked": 16, "found": [{**cert("10.1.2.5"), "applianceAnswer": "f5"}]}
+    assert (await client.post(f"/gateway/v1/jobs/{job['jobId']}/discovery-results", json=report, headers=gw)).status_code == 200
+    one = (await client.get(f"{URL}/{d['discoveryId']}", headers=cust)).json()
+    assert one["applianceCheck"] is False
+    assert (one["found"][0]["applianceHint"], one["found"][0]["applianceHintSource"]) == (None, None)
+    bad = {"attemptToken": "a2", "addressesChecked": 16, "found": [{**cert("10.1.2.5"), "applianceAnswer": "fortigate"}]}
+    assert (await client.post(f"/gateway/v1/jobs/{job['jobId']}/discovery-results", json=bad, headers=gw)).status_code in (400, 422)
 
 
 async def test_report_outside_the_range_or_ports_is_refused(app, client, plat, cust) -> None:
