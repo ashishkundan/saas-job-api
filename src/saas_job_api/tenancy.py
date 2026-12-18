@@ -48,8 +48,9 @@ class Tenant:
 # What a customer can scan, in the order the portal lists them:
 # websites = public websites checked from the CertVision360 cloud;
 # internal = servers and websites inside the customer's network (a gateway);
+# appliances = network appliances (F5 BIG-IP, NetScaler) read through a gateway;
 # azure/aws/gcp = a cloud connector to that provider.
-CUSTOMER_SOURCES: tuple[str, ...] = ("websites", "internal", "azure", "aws", "gcp")
+CUSTOMER_SOURCES: tuple[str, ...] = ("websites", "internal", "appliances", "azure", "aws", "gcp")
 
 
 # Coming-soon features a customer can tell us they need: azure-onprem =
