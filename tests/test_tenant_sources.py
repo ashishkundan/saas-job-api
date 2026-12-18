@@ -21,6 +21,13 @@ async def test_platform_admin_chooses_sources_when_creating(app, client) -> None
     assert plain.json()["sources"] is None  # not chosen yet
 
 
+async def test_appliances_is_a_source(app, client) -> None:
+    plat = await login(app, client, "plat", AdminRole.PLATFORM_ADMIN, None)
+    resp = await client.put(f"{BASE}/{TEST_TENANT_ID}/sources", headers=plat, json={"sources": ["azure", "appliances", "internal"]})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["sources"] == ["internal", "appliances", "azure"]  # fixed order
+
+
 async def test_bad_sources_are_refused(app, client) -> None:
     plat = await login(app, client, "plat", AdminRole.PLATFORM_ADMIN, None)
     assert (await client.post(BASE, headers=plat, json={"name": "X", "sources": ["mainframe"]})).status_code == 400
